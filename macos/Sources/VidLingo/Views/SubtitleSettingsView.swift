@@ -107,17 +107,14 @@ struct HistoryRow: View {
 
     private var dateText: String {
         guard let createdAt = job.createdAt,
-              let date = ISO8601DateFormatter().date(from: createdAt) else { return "" }
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_Hans_CN")
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter.string(from: date)
+              let date = DateFormatting.parseISO8601(createdAt) else { return "" }
+        return DateFormatting.monthDayTime(date)
     }
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             Circle()
-                .fill(statusColor)
+                .fill(job.statusColor)
                 .frame(width: 8, height: 8)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -156,16 +153,5 @@ struct HistoryRow: View {
             }
         }
         .padding(.vertical, 9)
-    }
-
-    private var statusColor: Color {
-        if job.isCompleted { return .green }
-        if job.isSystemTranslating { return .orange }
-        switch job.status {
-        case "completed": return .green
-        case "failed": return .red
-        case "cancelled": return .gray
-        default: return .orange
-        }
     }
 }

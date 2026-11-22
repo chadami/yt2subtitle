@@ -57,7 +57,11 @@ const MIN_SOURCE_REALIGN_IMPROVEMENT = 0.2;
 const MAX_ANALYSIS_TRANSCRIPT_CHARS = 12000;
 const MAX_CONTEXT_ITEMS = 12;
 const MAX_CONTEXT_TEXT_LENGTH = 180;
+const MAX_VIDEO_DESCRIPTION_CHARS = 400;
 const AI_REQUEST_TIMEOUT_MS = 120_000;
+const MODEL_FETCH_TIMEOUT_MS = 15_000;
+const AI_RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const AI_MAX_TRANSIENT_RETRIES = 2;
 const JSON_FORMAT_REPAIR_INSTRUCTION = `Your previous response could not be parsed as JSON.
 Return the answer again as one valid JSON object only.
 Do not use markdown fences, comments, explanations, or trailing commas.`;
@@ -96,9 +100,71 @@ export async function fetchProviderModels(provider: AiProvider, apiKey: string, 
   return fetchOpenAiCompatibleModels(provider, apiKey, base);
 }
 
+function safeUrlHost(url: string) {
+  try {
+    return new URL(url).host || url;
+  } catch {
+    return url.split("?")[0];
+  }
+}
+
+function extractErrorCause(error: unknown): { code?: string; message?: string } {
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
+    const obj = current as { cause?: unknown; errors?: unknown[]; code?: unknown; message?: unknown };
+    if (Array.isArray(obj.errors) && obj.errors.length > 0) {
+      current = obj.errors[0];
+      continue;
+    }
+    if (obj.cause) {
+      current = obj.cause;
+      continue;
+    }
+    return {
+      code: typeof obj.code === "string" ? obj.code : undefined,
+      message: typeof obj.message === "string" ? obj.message : undefined
+    };
+  }
+  return {};
+}
+
+function formatAiNetworkError(url: string, error: unknown): Error {
+  const host = safeUrlHost(url);
+  const root = extractErrorCause(error);
+  const code = root.code || "";
+  const detail = root.message || (error instanceof Error ? error.message : String(error));
+
+  let message: string;
+  if (code === "ECONNREFUSED") {
+    message = `AI 接口拒绝访问：${host}（ECONNREFUSED，请确认接口服务已启动）`;
+  } else if (code === "ENOTFOUND") {
+    message = `找不到 AI 接口域名：${host}（ENOTFOUND）`;
+  } else if (code === "ETIMEDOUT" || code === "UND_ERR_CONNECT_TIMEOUT") {
+    message = `AI 接口请求超时：${host}（${code}）`;
+  } else if (code === "ECONNRESET" || code === "UND_ERR_SOCKET" || code === "EPIPE") {
+    message = `AI 接口网络中断：${host}（${code}）`;
+  } else if (code) {
+    message = `AI 接口网络异常：${host}（${code}: ${detail}）`;
+  } else {
+    message = `AI 接口网络异常：${host}（${detail}）`;
+  }
+  return new Error(message, { cause: error });
+}
+
+async function fetchModelEndpoint(url: string, init?: RequestInit) {
+  try {
+    return await fetch(url, { ...init, signal: AbortSignal.timeout(MODEL_FETCH_TIMEOUT_MS) });
+  } catch (error) {
+    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+      throw new Error(`获取模型列表超时（${MODEL_FETCH_TIMEOUT_MS / 1000}s，${safeUrlHost(url)}）`);
+    }
+    throw formatAiNetworkError(url, error);
+  }
+}
+
 async function fetchOpenAiCompatibleModels(provider: AiProvider, apiKey: string, baseUrl?: string) {
   const endpoint = baseUrl || providerDefaults[provider].baseUrl;
-  const response = await fetch(`${endpoint.replace(/\/$/, "")}/models`, {
+  const response = await fetchModelEndpoint(`${endpoint.replace(/\/$/, "")}/models`, {
     headers: {
       Authorization: `Bearer ${apiKey}`,
       "Content-Type": "application/json"
@@ -112,7 +178,7 @@ async function fetchOpenAiCompatibleModels(provider: AiProvider, apiKey: string,
 
 async function fetchGeminiModels(apiKey: string, baseUrl?: string) {
   const endpoint = baseUrl || providerDefaults.gemini.baseUrl;
-  const response = await fetch(`${endpoint}/models?key=${encodeURIComponent(apiKey)}`);
+  const response = await fetchModelEndpoint(`${endpoint}/models?key=${encodeURIComponent(apiKey)}`);
   if (!response.ok) throw new Error(`Model fetch failed: ${response.status}`);
   const data = await response.json() as {
     models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>;
@@ -126,7 +192,7 @@ async function fetchGeminiModels(apiKey: string, baseUrl?: string) {
 
 async function fetchClaudeModels(apiKey: string, baseUrl?: string) {
   const endpoint = baseUrl || providerDefaults.claude.baseUrl;
-  const response = await fetch(`${endpoint}/models`, {
+  const response = await fetchModelEndpoint(`${endpoint}/models`, {
     headers: {
       "x-api-key": apiKey,
       "anthropic-version": "2023-06-01"
@@ -170,19 +236,76 @@ async function chatJson(config: AiConfig, messages: ChatMessage[], temperature: 
   throw new Error(`AI response was not valid JSON (${config.provider}/${config.model || providerDefaults[config.provider].fallbackModel})`);
 }
 
-async function fetchAi(url: string, init: RequestInit, signal?: AbortSignal) {
-  signal?.throwIfAborted();
-  try {
-    return await fetch(url, { ...init, signal: signal
-      ? AbortSignal.any([signal, AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)])
-      : AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS) });
-  } catch (error) {
-    if (signal?.aborted) throw signal.reason;
-    if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
-      throw new Error(`AI request timed out after ${AI_REQUEST_TIMEOUT_MS / 1000}s`);
+function sleepWithSignal(ms: number, signal?: AbortSignal) {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
     }
-    throw error;
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(signal?.reason);
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function retryDelayMs(response: Response, attempt: number) {
+  const header = response.headers?.get?.("retry-after");
+  if (header) {
+    const seconds = Number(header);
+    if (Number.isFinite(seconds) && seconds > 0) return Math.min(seconds * 1000, 10_000);
+    const dateMs = Date.parse(header);
+    if (!Number.isNaN(dateMs)) {
+      const delta = dateMs - Date.now();
+      if (delta > 0) return Math.min(delta, 10_000);
+    }
   }
+  return Math.min(800 * (2 ** attempt), 6_000);
+}
+
+async function formatAiHttpError(response: Response) {
+  let detail = "";
+  try {
+    const text = typeof response.text === "function" ? await response.text() : "";
+    const compact = normalizeText(text).slice(0, 240);
+    if (compact && compact !== "{}") detail = compact;
+  } catch {
+    // Ignore body read errors on failed responses.
+  }
+  return new Error(detail ? `AI request failed: ${response.status} (${detail})` : `AI request failed: ${response.status}`);
+}
+
+async function fetchAi(url: string, init: RequestInit, signal?: AbortSignal) {
+  for (let attempt = 0; attempt <= AI_MAX_TRANSIENT_RETRIES; attempt += 1) {
+    signal?.throwIfAborted();
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        ...init,
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)])
+          : AbortSignal.timeout(AI_REQUEST_TIMEOUT_MS)
+      });
+    } catch (error) {
+      if (signal?.aborted) throw signal.reason;
+      if (error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError")) {
+        throw new Error(`AI request timed out after ${AI_REQUEST_TIMEOUT_MS / 1000}s`);
+      }
+      throw formatAiNetworkError(url, error);
+    }
+    if (response.ok) return response;
+    if (AI_RETRYABLE_STATUSES.has(response.status) && attempt < AI_MAX_TRANSIENT_RETRIES) {
+      await sleepWithSignal(retryDelayMs(response, attempt), signal);
+      continue;
+    }
+    throw await formatAiHttpError(response);
+  }
+  throw new Error("AI request failed");
 }
 
 async function openAiCompatibleChat(config: AiConfig, messages: ChatMessage[], temperature: number) {
@@ -204,7 +327,6 @@ async function openAiCompatibleChat(config: AiConfig, messages: ChatMessage[], t
     },
     body: JSON.stringify(body)
   }, config.signal);
-  if (!response.ok) throw new Error(`AI request failed: ${response.status}`);
   const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> };
   return data.choices?.[0]?.message?.content || "{}";
 }
@@ -226,14 +348,16 @@ async function geminiChat(config: AiConfig, messages: ChatMessage[], temperature
       }
     })
   }, config.signal);
-  if (!response.ok) throw new Error(`AI request failed: ${response.status}`);
   const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
   return data.candidates?.[0]?.content?.parts?.map((part) => part.text || "").join("") || "{}";
 }
 
 async function claudeChat(config: AiConfig, messages: ChatMessage[], temperature: number) {
   const system = messages.find((message) => message.role === "system")?.content || "";
-  const userMessages = messages.filter((message) => message.role === "user");
+  const userContent = messages
+    .filter((message) => message.role === "user")
+    .map((message) => message.content)
+    .join("\n\n");
   const endpoint = normalizeBaseUrl(config.baseUrl) || providerDefaults.claude.baseUrl;
   const response = await fetchAi(`${endpoint}/messages`, {
     method: "POST",
@@ -244,15 +368,14 @@ async function claudeChat(config: AiConfig, messages: ChatMessage[], temperature
     },
     body: JSON.stringify({
       model: config.model || providerDefaults.claude.fallbackModel,
-      max_tokens: 4096,
+      max_tokens: 8192,
       temperature,
       // The system prompt is identical for every batch of a target language. Claude only caches
       // on request; the OpenAI-compatible providers and Gemini cache such a stable prefix automatically.
       system: [{ type: "text", text: system, cache_control: { type: "ephemeral" } }],
-      messages: userMessages
+      messages: [{ role: "user", content: userContent }]
     })
   }, config.signal);
-  if (!response.ok) throw new Error(`AI request failed: ${response.status}`);
   const data = await response.json() as { content?: Array<{ type?: string; text?: string }> };
   return data.content?.map((part) => part.text || "").join("") || "{}";
 }
@@ -321,7 +444,7 @@ function tryParse(text: string) {
 function sourceTokens(text: string) {
   return normalizeText(text)
     .toLowerCase()
-    .match(/[a-z0-9]+/g) || [];
+    .match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]|[\p{L}\p{N}]+/gu) || [];
 }
 
 function tokenOverlapScore(expectedText: string, actualText: string) {
@@ -357,6 +480,7 @@ function realignSourceCues(input: {
   if (!sourceText) return input.sourceCues;
 
   const claimedScore = tokenOverlapScore(sourceText, joinSourceText(input.sourceCues));
+  if (claimedScore >= 1 - MIN_SOURCE_REALIGN_IMPROVEMENT) return input.sourceCues;
   let bestScore = claimedScore;
   let bestCues = input.sourceCues;
 
@@ -597,6 +721,22 @@ function isJapaneseTarget(targetLanguage: string) {
   return targetLanguage.trim().toLowerCase().replace(/_/g, "-").split("-")[0] === "ja";
 }
 
+function compactVideoContext(context: VideoContext): VideoContext {
+  const description = boundedText(
+    context.description.replace(/https?:\/\/\S+/gi, " "),
+    MAX_VIDEO_DESCRIPTION_CHARS
+  );
+  return {
+    title: boundedText(context.title, 200),
+    channel: boundedText(context.channel, 120),
+    description
+  };
+}
+
+function compactPromptCues(cues: CleanCue[]) {
+  return cues.map(({ index, text }) => ({ index, text }));
+}
+
 export async function translateChunk(input: {
   aiConfig: AiConfig;
   videoContext: VideoContext;
@@ -608,17 +748,12 @@ export async function translateChunk(input: {
 }) {
   const strategy = getTranslationStrategy(input.targetLanguage);
   const modelInput = {
-    videoContext: input.videoContext,
-    translationBrief: input.translationContext,
-    previousContext: input.previousContext,
-    rawCues: input.rawCues,
-    nextContext: input.nextContext,
-    targetLanguage: input.targetLanguage,
-    translationStrategy: {
-      id: strategy.id,
-      version: strategy.version,
-      name: strategy.displayName
-    }
+    videoContext: compactVideoContext(input.videoContext),
+    ...(input.translationContext ? { translationBrief: input.translationContext } : {}),
+    ...(input.previousContext.length ? { previousContext: input.previousContext.map((cue) => cue.text) } : {}),
+    rawCues: compactPromptCues(input.rawCues),
+    ...(input.nextContext.length ? { nextContext: input.nextContext.map((cue) => cue.text) } : {}),
+    targetLanguage: input.targetLanguage
   };
   const byIndex = new Map(input.rawCues.map((cue) => [cue.index, cue]));
   const expectedIndexes = input.rawCues.map((cue) => cue.index);
@@ -626,7 +761,7 @@ export async function translateChunk(input: {
 
   async function requestCues(rawCues: CleanCue[], repair = false, enforceNumericCoverage = true) {
     const requestedIndexes = new Set(rawCues.map((cue) => cue.index));
-    const requestInput = { ...modelInput, rawCues };
+    const requestInput = { ...modelInput, rawCues: compactPromptCues(rawCues) };
     const repairInstruction = repair
       ? `This is a small repair request. Return exactly ${rawCues.length} cues, one for each raw cue, in this exact index order: ${rawCues.map((cue) => cue.index).join(", ")}. Do not merge fragments or complete a fragment using neighboring context. Preserve every explicit number contained in each matching raw cue.`
       : "";

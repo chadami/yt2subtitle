@@ -16,18 +16,22 @@ final class LocalTranslationInstaller: ObservableObject {
 
     private var pendingSource = "en"
     private var pendingTarget = "zh-Hans"
+    private var refreshTask: Task<Void, Never>?
 
     func refresh(source: String, target: String) {
         pendingSource = source
         pendingTarget = target
         errorText = nil
+        refreshTask?.cancel()
 
         guard #available(macOS 26.0, *) else {
             statusText = "需要 macOS 26 或更新版本"
             isUnsupported = true
             return
         }
-        Task { await refreshStatus(source: source, target: target) }
+        refreshTask = Task { [weak self] in
+            await self?.refreshStatus(source: source, target: target)
+        }
     }
 
     @available(macOS 26.0, *)
@@ -37,6 +41,7 @@ final class LocalTranslationInstaller: ObservableObject {
             from: Locale.Language(identifier: source),
             to: Locale.Language(identifier: target)
         )
+        guard !Task.isCancelled, source == pendingSource, target == pendingTarget else { return }
         switch status {
         case .installed:
             isInstalled = true
@@ -58,11 +63,13 @@ final class LocalTranslationInstaller: ObservableObject {
     }
 
     func requestInstall(source: String, target: String) {
+        guard !isInstalling else { return }
         pendingSource = source
         pendingTarget = target
         guard #available(macOS 26.0, *) else { return }
         errorText = nil
         isInstalling = true
+        configuration = nil
         configuration = TranslationSession.Configuration(
             source: Locale.Language(identifier: source),
             target: Locale.Language(identifier: target)

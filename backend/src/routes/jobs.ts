@@ -8,11 +8,12 @@ import { z } from "zod";
 import { requireUserId } from "../auth.js";
 import { db, query } from "../db.js";
 import { subtitleQueue } from "../queue.js";
-import { createGenerationKey, hashRawCues, DEFAULT_STYLE_ID } from "../subtitleLibrary.js";
-import { finalizeTranslatedCues, normalizeTranslatedText, prepareSourceCues, type TranslatedCue } from "../subtitles.js";
+import { createGenerationKey, DEFAULT_STYLE_ID } from "../subtitleLibrary.js";
+import { finalizeTranslatedCues, normalizeTranslatedText, type TranslatedCue } from "../subtitles.js";
 import { isChineseTarget } from "../chineseSubtitles.js";
 import { getTranslationStrategy } from "../translationStrategies.js";
 import { loadLocalAiConfig } from "./ai.js";
+import { parseJsonValue, rawCuesSchema, upsertVideoAndCaptionSource, videoInputSchema } from "./shared.js";
 
 import { decodeHistoryCursor, encodeHistoryCursor } from "../historyPagination.js";
 
@@ -20,11 +21,7 @@ import { ensureJobMachineTranslation } from "../jobMachineTranslation.js";
 
 export const jobsRouter = Router();
 
-const cueSchema = z.object({
-  start: z.number(),
-  end: z.number(),
-  text: z.string()
-});
+const uuidParamSchema = z.string().uuid();
 
 function primaryLanguageCode(language: string) {
   return normalizeLanguageCode(language).split("-")[0];
@@ -113,11 +110,10 @@ jobsRouter.post("/", async (req, res, next) => {
   try {
     const input = z.object({
       captionSourceId: z.string().uuid().optional(),
-      video: z.object({ videoId: z.string().min(6), url: z.string().url(), title: z.string().default(""),
-        channel: z.string().default(""), description: z.string().default("") }).optional(),
+      video: videoInputSchema.optional(),
       sourceLang: z.string().default("en"), targetLang: z.string().default("zh-Hans"),
       forceRegenerate: z.boolean().default(false), captionType: z.enum(["manual", "auto"]).default("manual"),
-      styleId: z.string().default(DEFAULT_STYLE_ID), rawCues: z.array(cueSchema).min(1).optional()
+      styleId: z.string().default(DEFAULT_STYLE_ID), rawCues: rawCuesSchema.optional()
     }).parse(req.body);
     const userId = await requireUserId(req.headers.authorization);
     const aiConfig = loadLocalAiConfig();
@@ -125,22 +121,13 @@ jobsRouter.post("/", async (req, res, next) => {
     let captionSourceId = input.captionSourceId;
     if (!captionSourceId) {
       if (!input.video || !input.rawCues) throw new JobRequestError("captionSourceId or video/rawCues is required");
-      await query(
-        `insert into videos (video_id, url, title, channel, description)
-         values ($1, $2, $3, $4, $5)
-         on conflict (video_id) do update set title = excluded.title, channel = excluded.channel,
-         description = excluded.description, updated_at = now()`,
-        [input.video.videoId, input.video.url, input.video.title, input.video.channel, input.video.description]
-      );
-      const caption = await query<{ id: string }>(
-        `insert into caption_sources (video_id, source_lang, caption_type, cue_hash, raw_cues_json)
-         values ($1, $2, $3, $4, $5)
-         on conflict (video_id, source_lang, caption_type, cue_hash)
-         where cue_hash is not null
-         do update set raw_cues_json = excluded.raw_cues_json returning id`,
-        [input.video.videoId, input.sourceLang, input.captionType, hashRawCues(input.rawCues), JSON.stringify(input.rawCues)]
-      );
-      captionSourceId = caption.rows[0].id;
+      const savedSource = await upsertVideoAndCaptionSource({
+        video: input.video,
+        sourceLang: input.sourceLang,
+        captionType: input.captionType,
+        rawCues: input.rawCues
+      });
+      captionSourceId = savedSource.captionSourceId;
     }
     const caption = await query<{ video_id: string; source_lang: string }>(
       "select video_id, source_lang from caption_sources where id = $1",
@@ -192,7 +179,7 @@ jobsRouter.post("/", async (req, res, next) => {
 });
 
 function parseChunkCues(value: unknown): TranslatedCue[] {
-  const parsed = typeof value === "string" ? JSON.parse(value) : value;
+  const parsed = parseJsonValue(value as unknown);
   if (!Array.isArray(parsed)) return [];
   return parsed.filter((cue): cue is TranslatedCue => {
     return cue
@@ -204,23 +191,27 @@ function parseChunkCues(value: unknown): TranslatedCue[] {
 }
 
 async function requireJobAccess(jobId: string, authorization: string | undefined) {
+  if (!uuidParamSchema.safeParse(jobId).success) throw new JobRequestError("Job not found", 404);
   const userId = await requireUserId(authorization);
   const access = await query(
     `select j.id from translation_jobs j where j.id = $1 and j.user_id = $2`,
     [jobId, userId]
   );
   if (!access.rows[0]) throw new JobRequestError("Job not found", 404);
+  return userId;
 }
 
 jobsRouter.post("/:jobId/retry", async (req, res, next) => {
   try {
-    await requireJobAccess(req.params.jobId, req.headers.authorization);
+    const userId = await requireJobAccess(req.params.jobId, req.headers.authorization);
+    abortJobOperations(req.params.jobId);
     const result = await query<{ caption_source_id: string; target_lang: string }>(
-      `update translation_jobs set status='queued',error=null,updated_at=now()
+      `update translation_jobs set status='queued',error=null,
+         machine_translation_state=case when machine_translation_state in ('running','waiting') then 'idle' else machine_translation_state end,
+         machine_translation_retry_at=null, updated_at=now()
        where id=$1 and status='failed' returning caption_source_id,target_lang`, [req.params.jobId]
     );
     if (!result.rows[0]) return res.status(409).json({ error: "此任务当前不可重试，请刷新任务状态。" });
-    const userId = await requireUserId(req.headers.authorization);
     attachPlaybackJob(userId, result.rows[0].caption_source_id, result.rows[0].target_lang, req.params.jobId);
     try {
       await subtitleQueue.add("translate", { jobId: req.params.jobId }, { attempts: 2 });
@@ -296,13 +287,17 @@ jobsRouter.get("/:jobId/partial-subtitles", async (req, res, next) => {
         text: normalizeTranslatedText(text, targetLanguage),
         sourceText
       }));
+    const playbackProgress = playbackProgressForJob(req.params.jobId);
+    const baseMachine = job.rows[0].machineTranslation as { state?: string };
+    const progress = playbackProgress
+      ?? await machineProgress(req.params.jobId, { aiCues: translated, machineCueCount: rawMachineCues.length });
     res.json({
       ...job.rows[0],
       hasPartial: cues.length > 0 || machineCues.length > 0,
       cues,
       aiCues: cues,
       machineCues,
-      machineTranslation: { ...(job.rows[0].machineTranslation as object), ...await machineProgress(req.params.jobId), ...await playbackProgressForJob(req.params.jobId) },
+      machineTranslation: { ...baseMachine, ...progress },
       cueCount: cues.length,
       chunkCount: chunks.rows.length,
       aiChunkCount: chunks.rows.length,
@@ -323,7 +318,10 @@ jobsRouter.get("/:jobId", async (req, res, next) => {
     );
     if (!result.rows[0]) return res.status(404).json({ error: "Job not found" });
     const row = result.rows[0];
-    res.json({ ...row, machineTranslation: { ...(row.machineTranslation as object), ...await machineProgress(req.params.jobId), ...await playbackProgressForJob(req.params.jobId) } });
+    const baseMachine = row.machineTranslation as { state?: string };
+    const playbackProgress = playbackProgressForJob(req.params.jobId);
+    const progress = playbackProgress ?? await machineProgress(req.params.jobId);
+    res.json({ ...row, machineTranslation: { ...baseMachine, ...progress } });
   } catch (error) {
     next(error);
   }

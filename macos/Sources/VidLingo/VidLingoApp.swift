@@ -48,6 +48,7 @@ struct VidLingoApp: App {
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    static weak var registeredModel: AppModel?
     weak var model: AppModel?
     weak var mainWindow: NSWindow?
     var openMainWindow: (() -> Void)?
@@ -82,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
-            model?.server.stopAndWait()
+            (model ?? Self.registeredModel)?.server.stopAndWait()
         }
     }
 }

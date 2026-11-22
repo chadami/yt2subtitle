@@ -115,7 +115,7 @@ struct OverviewView: View {
 
         return HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
-                Text("任务成功率")
+                Text(model.historyCursor != nil ? "近期任务成功率" : "任务成功率")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Theme.secondary)
                 HStack(alignment: .firstTextBaseline, spacing: 6) {

@@ -6,7 +6,7 @@ import {
   translateChunk,
   type AiProvider
 } from "./ai.js";
-import { query } from "./db.js";
+import { db, query } from "./db.js";
 import { loadLocalAiConfig } from "./routes/ai.js";
 import { ensureJobMachineTranslation } from "./jobMachineTranslation.js";
 import { coveredSourceIndexes, chunkCues, finalizeTranslatedCues, prepareSourceCues, toVtt, type CleanCue, type RawCue, type TranslatedCue } from "./subtitles.js";
@@ -50,16 +50,19 @@ export function nextUnitIndex(units: RequestUnit[], position: number | undefined
   return ahead < 0 ? 0 : ahead;
 }
 
-function sourceTextForCue(cue: TranslatedCue, cleanCues: Array<RawCue & { index: number }>) {
-  const indexes = new Set(cue.sourceIndexes || []);
-  const sourceCues = cleanCues.filter((sourceCue) => indexes.has(sourceCue.index));
-  return sourceCues.map((sourceCue) => sourceCue.text).join(" ").replace(/\s+/g, " ").trim();
+function sourceTextForCue(cue: TranslatedCue, cleanCueByIndex: Map<number, CleanCue>) {
+  const parts: string[] = [];
+  for (const index of cue.sourceIndexes || []) {
+    const sourceCue = cleanCueByIndex.get(index);
+    if (sourceCue) parts.push(sourceCue.text);
+  }
+  return parts.join(" ").replace(/\s+/g, " ").trim();
 }
 
-function attachSourceText(cues: TranslatedCue[], cleanCues: Array<RawCue & { index: number }>) {
+function attachSourceText(cues: TranslatedCue[], cleanCueByIndex: Map<number, CleanCue>) {
   return cues.map((cue) => ({
     ...cue,
-    sourceText: cue.sourceText || sourceTextForCue(cue, cleanCues)
+    sourceText: cue.sourceText || sourceTextForCue(cue, cleanCueByIndex)
   }));
 }
 
@@ -153,6 +156,7 @@ async function processSubtitleJobWithSignal(jobId: string, jobSignal: AbortSigna
   });
 
   const positionByIndex = new Map(cleanCues.map((cue, position) => [cue.index, position]));
+  const cleanCueByIndex = new Map(cleanCues.map((cue) => [cue.index, cue]));
   // A failed request stops its siblings; jobSignal still distinguishes a user stop.
   const pool = new AbortController();
   const poolSignal = AbortSignal.any([jobSignal, pool.signal]);
@@ -173,7 +177,7 @@ async function processSubtitleJobWithSignal(jobId: string, jobSignal: AbortSigna
         aiConfig: { ...aiConfig, signal: AbortSignal.any([poolSignal, signal]) },
         videoContext: { title:record.title, channel:record.channel, description:record.description },
         previousContext, rawCues:unit.cues, nextContext, targetLanguage:record.target_lang
-      })), cleanCues);
+      })), cleanCueByIndex);
     // Save a paid result even if a sibling request failed meanwhile; only a user stop discards it.
     jobSignal.throwIfAborted();
     console.info(`Subtitle job ${jobId}: ${unit.cues.length} AI cues completed in ${Date.now() - batchStartedAt}ms`);
@@ -218,50 +222,84 @@ async function processSubtitleJobWithSignal(jobId: string, jobSignal: AbortSigna
   const quality = assessSubtitleQuality(cleanCues, finalized, record.target_lang);
   const finalCues = finalized.map(({ start, end, text, sourceText }) => ({ start, end, text, sourceText }));
   const vtt = toVtt(finalCues);
-  const saved = await query<{ id: string }>(
-    `insert into translated_subtitles (
-       video_id, source_lang, target_lang, provider_mode, provider, model,
-       strategy_id, strategy_version, job_id, caption_source_id, style_id, generation_key,
-       content_hash, publication_status, quality_score, quality_metrics_json,
-       created_by_user_id, cues_json, vtt_text
-     )
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
-     returning id`,
-    [
-      record.video_id,
-      record.source_lang,
-      record.target_lang,
-      "user",
-      aiConfig.provider,
-      aiConfig.model,
-      strategyId,
-      strategyVersion,
-      jobId,
-      record.caption_source_id,
-      record.style_id,
-      record.generation_key,
-      hashTranslatedCues(finalCues),
-      "private",
-      quality.score,
-      JSON.stringify(quality.metrics),
-      record.user_id,
-      JSON.stringify(finalCues),
-      vtt
-    ]
-  );
-  jobSignal.throwIfAborted();
-  await query(
-    `delete from translated_subtitles
-     where id <> $1 and created_by_user_id = $2 and caption_source_id = $3
-       and target_lang = $4 and style_id = $5`,
-    [saved.rows[0].id, record.user_id, record.caption_source_id, record.target_lang, record.style_id]
-  );
-  await query("update translation_jobs set status = 'completed', progress = 100, completed_at = now(), updated_at = now() where id = $1 and status <> 'cancelled'", [jobId]);
+  const client = await db.connect();
+  try {
+    await client.query("begin");
+    const statusCheck = await client.query<{ status: string }>(
+      "select status from translation_jobs where id = $1",
+      [jobId]
+    );
+    if (jobSignal.aborted || statusCheck.rows[0]?.status === "cancelled") {
+      await client.query("rollback");
+      throw new JobCancelled();
+    }
+    const saved = await client.query<{ id: string }>(
+      `insert into translated_subtitles (
+         video_id, source_lang, target_lang, provider_mode, provider, model,
+         strategy_id, strategy_version, job_id, caption_source_id, style_id, generation_key,
+         content_hash, publication_status, quality_score, quality_metrics_json,
+         created_by_user_id, cues_json, vtt_text
+       )
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
+       returning id`,
+      [
+        record.video_id,
+        record.source_lang,
+        record.target_lang,
+        "user",
+        aiConfig.provider,
+        aiConfig.model,
+        strategyId,
+        strategyVersion,
+        jobId,
+        record.caption_source_id,
+        record.style_id,
+        record.generation_key,
+        hashTranslatedCues(finalCues),
+        "private",
+        quality.score,
+        JSON.stringify(quality.metrics),
+        record.user_id,
+        JSON.stringify(finalCues),
+        vtt
+      ]
+    );
+    await client.query(
+      `delete from translated_subtitles
+       where id <> $1 and created_by_user_id = $2 and caption_source_id = $3
+         and target_lang = $4 and style_id = $5`,
+      [saved.rows[0].id, record.user_id, record.caption_source_id, record.target_lang, record.style_id]
+    );
+    const updated = await client.query(
+      "update translation_jobs set status = 'completed', progress = 100, completed_at = now(), updated_at = now() where id = $1 and status <> 'cancelled' returning id",
+      [jobId]
+    );
+    if (!updated.rows.length || jobSignal.aborted) {
+      await client.query("rollback");
+      throw new JobCancelled();
+    }
+    await client.query("commit");
+  } catch (error) {
+    await client.query("rollback").catch(() => {});
+    throw error;
+  } finally {
+    client.release();
+  }
   await cleanupSubtitleArtifacts().catch((error) => console.error("Subtitle cleanup failed", error));
 }
 
 function errorMessage(error: unknown) {
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) return String(error);
+  const cause = (error as { cause?: unknown }).cause;
+  if (
+    cause instanceof Error
+    && cause.message
+    && cause.message !== "fetch failed"
+    && !error.message.includes(cause.message)
+  ) {
+    return `${error.message} (${cause.message})`;
+  }
+  return error.message;
 }
 
 export async function markJobAttemptFailed(jobId: string, error: unknown, finalAttempt: boolean) {

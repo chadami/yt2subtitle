@@ -15,7 +15,7 @@ struct AIView: View {
                             selection: $model.useCustomEndpointDraft
                         )
                         .onChange(of: model.useCustomEndpointDraft) { _ in
-                            model.models = []
+                            model.cancelModelFetch()
                         }
 
                         if model.useCustomEndpointDraft {

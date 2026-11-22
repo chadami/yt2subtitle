@@ -57,6 +57,30 @@ enum Theme {
     )
 
     static let accent = purple
+    static let prominentButtonForeground = Color.adaptive(light: .white, dark: .black)
+}
+
+extension ServerController.State {
+    var tintColor: Color {
+        switch self {
+        case .running: return Theme.green
+        case .starting: return .orange
+        case .failed: return .red
+        case .stopped: return Theme.tertiary
+        }
+    }
+}
+
+extension JobSummary {
+    var statusColor: Color {
+        if isCompleted { return Theme.green }
+        if isSystemTranslating { return .orange }
+        switch status {
+        case "failed": return .red
+        case "cancelled": return Theme.tertiary
+        default: return .orange
+        }
+    }
 }
 
 extension Font {
@@ -158,50 +182,13 @@ struct MetricCell: View {
     }
 }
 
-struct MetricTile: View {
-    let title: String
-    let value: String
-    var detail: String?
-    var icon: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .medium))
-                Text(title)
-                    .font(.system(size: 11.5))
-            }
-            .foregroundStyle(Theme.secondary)
-
-            Text(value)
-                .font(.system(size: 20, weight: .semibold))
-                .tracking(-0.3)
-                .lineLimit(1)
-
-            if let detail {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(Theme.tertiary)
-                    .lineLimit(1)
-            }
-        }
-        .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(Theme.field)
-        )
-    }
-}
-
 struct StatusPill: View {
     let state: ServerController.State
 
     var body: some View {
         HStack(spacing: 6) {
             Circle()
-                .fill(color)
+                .fill(state.tintColor)
                 .frame(width: 6, height: 6)
             Text(state.label)
                 .font(.system(size: 11))
@@ -216,15 +203,6 @@ struct StatusPill: View {
         .overlay(
             Capsule().stroke(Theme.hairline, lineWidth: 1)
         )
-    }
-
-    private var color: Color {
-        switch state {
-        case .running: return Theme.green
-        case .starting: return .orange
-        case .failed: return .red
-        case .stopped: return Theme.tertiary
-        }
     }
 }
 
@@ -280,7 +258,7 @@ struct JobRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Circle()
-                .fill(color)
+                .fill(job.statusColor)
                 .frame(width: 6, height: 6)
             VStack(alignment: .leading, spacing: 2) {
                 Text(job.title?.isEmpty == false ? job.title! : "未命名视频")
@@ -292,32 +270,14 @@ struct JobRow: View {
             }
             Spacer(minLength: 0)
             StopJobButton(job: job)
-            if let createdAt = job.createdAt, let date = ISO8601DateFormatter().date(from: createdAt) {
-                Text(relative(date))
+            if let createdAt = job.createdAt, let date = DateFormatting.parseISO8601(createdAt) {
+                Text(DateFormatting.relativeShort(date))
                     .font(.system(size: 10.5))
                     .foregroundStyle(Theme.tertiary)
                     .monospacedDigit()
             }
         }
         .padding(.vertical, 8)
-    }
-
-    private var color: Color {
-        if job.isCompleted { return .green }
-        if job.isSystemTranslating { return .orange }
-        switch job.status {
-        case "completed": return Theme.green
-        case "failed": return .red
-        case "cancelled": return Theme.tertiary
-        default: return .orange
-        }
-    }
-
-    private func relative(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_Hans_CN")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }
 
@@ -366,7 +326,7 @@ struct FlatButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(prominent ? Color.white : Theme.ink)
+            .foregroundStyle(prominent ? Theme.prominentButtonForeground : Theme.ink)
             .padding(.horizontal, 13)
             .frame(height: 30)
             .background(

@@ -7,11 +7,13 @@ import { isChineseTarget } from './chineseSubtitles.js';
 
 type Playback = {
   id:string; owner:string; clientId:string; captionId:string; source:string; target:string; jobId?:string;
-  cues:CleanCue[]; cached:Map<number,TranslatedCue>; ai:TranslatedCue[]; covered:Set<number>;
+  cues:CleanCue[]; cached:Map<number,TranslatedCue>; ai:TranslatedCue[]; covered:Set<number>; aiWatermark:string;
   position:number; paused:boolean; seeking:boolean; warmup:boolean; sequence:number; seen:number; retryAt?:number;
   controller?:AbortController; running?:Promise<void>; state:string; error?:string;
 };
 const sessions=new Map<string,Playback>();
+const openSequenceByClient=new Map<string,number>();
+const clientOpenKey=(owner:string,clientId:string)=>`${owner}\0${clientId}`;
 const live=(s:Playback)=>Date.now()-s.seen<15000;
 const windowCues=(s:Playback)=>s.cues.filter(c=>c.end>s.position && c.start<=s.position+(s.paused?0:30)).slice(0,16);
 const selectedCues=(s:Playback)=>s.seeking?[]:s.paused ? (s.warmup?s.cues.filter(c=>c.end>s.position).slice(0,1):[]) : windowCues(s);
@@ -42,6 +44,13 @@ export async function closePlaybackForJob(jobId:string) {
 }
 
 async function refreshAI(s:Playback) {
+  const meta=await query<{cnt:number;last_updated:string|null}>(
+    `select count(*)::int as cnt, max(a.updated_at)::text as last_updated
+     from translation_job_chunks a join translation_jobs j on j.id=a.job_id
+     where j.user_id=$1 and j.caption_source_id=$2 and j.target_lang=$3 and j.status<>'cancelled'`,
+    [s.owner,s.captionId,s.target]);
+  const watermark=`${meta.rows[0]?.cnt ?? 0}:${meta.rows[0]?.last_updated ?? ''}`;
+  if(watermark===s.aiWatermark)return;
   const rows=await query<{cues_json:TranslatedCue[]|string}>(
     `select a.cues_json from translation_job_chunks a join translation_jobs j on j.id=a.job_id
      where j.user_id=$1 and j.caption_source_id=$2 and j.target_lang=$3 and j.status<>'cancelled'
@@ -49,8 +58,9 @@ async function refreshAI(s:Playback) {
   const all=rows.rows.flatMap(row=>typeof row.cues_json==='string'?JSON.parse(row.cues_json):row.cues_json);
   s.covered=coveredSourceIndexes(all);
   const unique=new Map<string,TranslatedCue>();
-  for(const cue of all){const key=JSON.stringify([cue.start,cue.end]);if(!unique.has(key))unique.set(key,cue);}
+  for(const cue of all){const key=`${cue.start}\0${cue.end}`;if(!unique.has(key))unique.set(key,cue);}
   s.ai=[...unique.values()].sort((a,b)=>a.start-b.start);
+  s.aiWatermark=watermark;
 }
 function start(s:Playback) {
   if(s.error&&Date.now()<(s.retryAt||0))return;
@@ -91,10 +101,19 @@ function response(s:Playback) {
 }
 export async function openPlayback(input:{owner:string;clientId:string;captionId:string;source:string;target:string;raw:RawCue[];captionType:'auto'|'manual';position:number;paused:boolean}) {
   if(machineTranslationProvider()!=='macos')return {ok:true,disabled:true};
+  const openKey=clientOpenKey(input.owner,input.clientId);
+  const openToken=(openSequenceByClient.get(openKey)||0)+1;
+  openSequenceByClient.set(openKey,openToken);
   for(const old of sessions.values())if(old.owner===input.owner&&old.clientId===input.clientId)close(old);
+  const cues=prepareSourceCues(input.raw,input.captionType);
   const s:Playback={id:crypto.randomUUID(),owner:input.owner,clientId:input.clientId,captionId:input.captionId,source:input.source,target:input.target,
-    cues:prepareSourceCues(input.raw,input.captionType),cached:new Map(),ai:[],covered:new Set(),position:input.position,
+    cues,cached:new Map(),ai:[],covered:new Set(),aiWatermark:'',position:input.position,
     paused:input.paused,seeking:false,warmup:true,sequence:0,seen:Date.now(),state:'ready'};
+  const cueByIdentity=new Map<string,CleanCue>();
+  for(const cue of cues){
+    const key=`${cue.start}\0${cue.end}\0${cue.text}`;
+    if(!cueByIdentity.has(key))cueByIdentity.set(key,cue);
+  }
   const cached=await query<{cue_json:TranslatedCue|string}>(
     `select cue_json from local_machine_cue_cache where user_id=$1 and caption_source_id=$2 and target_lang=$3 and provider='macos'
      union all select value as cue_json from translation_job_machine_chunks m join translation_jobs j on j.id=m.job_id,
@@ -102,17 +121,20 @@ export async function openPlayback(input:{owner:string;clientId:string;captionId
      where j.user_id=$1 and j.caption_source_id=$2 and j.target_lang=$3 and m.provider='macos'`,[s.owner,s.captionId,s.target]);
   for(const row of cached.rows){
     const value=typeof row.cue_json==='string'?JSON.parse(row.cue_json):row.cue_json;
-    const source=s.cues.find(c=>c.start===value.start&&c.end===value.end&&c.text===value.sourceText);
+    const source=cueByIdentity.get(`${value.start}\0${value.end}\0${value.sourceText}`);
     if(source&&value.text?.trim()&&!s.cached.has(source.index))s.cached.set(source.index,{...value,sourceIndexes:[source.index]});
   }
   const latest=(await query<{id:string}>("select id from translation_jobs where user_id=$1 and caption_source_id=$2 and target_lang=$3 and status<>'cancelled' order by created_at desc limit 1",[s.owner,s.captionId,s.target])).rows[0];
+  if(openSequenceByClient.get(openKey)!==openToken)return response(s);
   s.jobId=latest?.id;
+  for(const old of sessions.values())if(old.owner===input.owner&&old.clientId===input.clientId)close(old);
   sessions.set(s.id,s);
   // A foreground playback window replaces the old whole-video fallback work.
   await query("update translation_jobs set machine_translation_mode='playback' where user_id=$1 and caption_source_id=$2 and target_lang=$3 and status<>'cancelled'",[s.owner,s.captionId,s.target]);
   const oldJobs=await query<{id:string}>(`select id from translation_jobs where user_id=$1 and caption_source_id=$2 and target_lang=$3
     and status='failed' and machine_translation_state in ('running','waiting')`,[s.owner,s.captionId,s.target]);
   for(const row of oldJobs.rows){abortJobOperations(row.id);await query("update translation_jobs set machine_translation_state='idle',machine_translation_retry_at=null where id=$1 and status='failed'",[row.id]);}
+  if(!sessions.has(s.id))return response(s);
   await refreshAI(s);start(s);return response(s);
 }
 export async function updatePlayback(owner:string,id:string,input:{position:number;paused:boolean;seeking:boolean;sequence:number}) {

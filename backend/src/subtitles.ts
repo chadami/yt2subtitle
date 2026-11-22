@@ -113,7 +113,7 @@ function splitTrailingIncompleteSourceFragment(text: string) {
   return { prefix, tail };
 }
 
-function isStandaloneSourceMusic(text: string) {
+function isStandaloneMusic(text: string) {
   return /^\s*\[[^\]]*(music|音乐)[^\]]*\]\s*$/iu.test(text);
 }
 
@@ -127,7 +127,7 @@ function resolveSourceUnitOverlaps(cues: RawCue[]) {
       const trimmedDuration = cue.start - previous.start;
       if (trimmedDuration >= 0.2) {
         previous.end = cue.start;
-      } else if (isStandaloneSourceMusic(previous.text)) {
+      } else if (isStandaloneMusic(previous.text)) {
         output.pop();
       } else {
         output.pop();
@@ -488,10 +488,6 @@ function visibleLength(text: string) {
   return Array.from(normalizeText(text)).length;
 }
 
-function isStandaloneMusic(text: string) {
-  return /^\s*\[[^\]]*(music|音乐)[^\]]*\]\s*$/iu.test(text);
-}
-
 function canMergeSourceTimedCue(current: TranslatedCue, next: TranslatedCue) {
   const gap = next.start - current.end;
   const combinedText = joinTranslatedText(current.text, next.text);
@@ -648,10 +644,6 @@ export function enforceReadableDurations(cues: TranslatedCue[]) {
   }
 
   return sanitizeTiming(output);
-}
-
-function isBoundaryCharacter(character: string) {
-  return boundaryPriority(character) > 0;
 }
 
 function boundaryPriority(character: string) {

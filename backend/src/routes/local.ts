@@ -1,4 +1,5 @@
 import { activePlaybackJobIds } from "../playbackTranslation.js";
+import { localQueueSnapshot } from "../localQueue.js";
 import { Router } from "express";
 import { z } from "zod";
 import { env } from "../env.js";
@@ -87,13 +88,12 @@ localRouter.put("/preferences", async (req, res, next) => {
 
     for (const [key, value] of Object.entries(input)) {
       if (value === undefined) continue;
-      const isBoolean = typeof value === "boolean";
       await query(
         `insert into app_preferences (user_id, key, value)
-         values ($1, $2, ${isBoolean ? "to_jsonb($3::boolean)" : "to_jsonb($3::text)"})
+         values ($1, $2, $3::jsonb)
          on conflict (user_id, key)
          do update set value = excluded.value, updated_at = now()`,
-        [userId, key, String(value)]
+        [userId, key, JSON.stringify(value)]
       );
     }
 
@@ -105,14 +105,19 @@ localRouter.put("/preferences", async (req, res, next) => {
 
 localRouter.get("/status", async (_req, res, next) => {
   try {
-    let queue = { running: 0, pending: 0 };
-    const { localQueueSnapshot } = await import("../localQueue.js");
-    queue = localQueueSnapshot();
-    const active = await query<{ count: string }>(
-      "select count(*)::text as count from translation_jobs where status in ('queued','cleaning','translating','compressing','finalizing') or (status='failed' and (machine_translation_state in ('running','waiting') or id=any($1::uuid[])))", [activePlaybackJobIds()]
-    );
-    const completed = await query<{ count: string }>(
-      "select count(*)::text as count from translation_jobs where status = 'completed' or (status='failed' and machine_translation_state='completed')"
+    const queue = localQueueSnapshot();
+    const counts = await query<{ active: string; completed: string }>(
+      `select
+         count(*) filter (
+           where status in ('queued','cleaning','translating','compressing','finalizing')
+              or (status = 'failed' and (machine_translation_state in ('running','waiting') or id = any($1::uuid[])))
+         )::text as active,
+         count(*) filter (
+           where status = 'completed'
+              or (status = 'failed' and machine_translation_state = 'completed')
+         )::text as completed
+       from translation_jobs`,
+      [activePlaybackJobIds()]
     );
     res.json({
       ok: true,
@@ -131,8 +136,8 @@ localRouter.get("/status", async (_req, res, next) => {
       extensionConnection: extensionConnection(),
       queue,
       jobs: {
-        active: Number(active.rows[0]?.count || 0),
-        completed: Number(completed.rows[0]?.count || 0)
+        active: Number(counts.rows[0]?.active || 0),
+        completed: Number(counts.rows[0]?.completed || 0)
       }
     });
   } catch (error) {

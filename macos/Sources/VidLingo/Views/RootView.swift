@@ -80,7 +80,7 @@ struct RootView: View {
             } label: {
                 HStack(spacing: 7) {
                     Circle()
-                        .fill(statusColor)
+                        .fill(model.server.state.tintColor)
                         .frame(width: 6, height: 6)
                     Text(model.server.isRunning ? "服务运行中" : model.server.state.label)
                         .font(.system(size: 11.5))
@@ -140,15 +140,6 @@ struct RootView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-    }
-
-    private var statusColor: Color {
-        switch model.server.state {
-        case .running: return Theme.green
-        case .starting: return .orange
-        case .failed: return .red
-        case .stopped: return Theme.tertiary
-        }
     }
 
     // MARK: - Content

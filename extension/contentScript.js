@@ -40,6 +40,7 @@ let panelJobPollTimer = null;
 let panelVideoId = "";
 let autoTranslationVideoId = "";
 let panelActionInProgress = false;
+let panelActionGeneration = 0;
 let currentPanelJobId = "";
 let panelJobPollGeneration = 0;
 let autoTranslationRun = 0;
@@ -49,12 +50,19 @@ let panelStateRevision = 0;
 let machinePreviewVideoId = "";
 let machinePreviewCues = [];
 let translationSourceProviders = { ai: "", machine: "" };
+let lastProviderRefreshAt = 0;
 let machinePreviewFeedback = null;
 let subtitleDragState = null;
 let overlayHoverTrackingReady = false;
 let playbackPreview = null;
 let playbackPreviewEpoch = 0;
 let playbackAiCues = [];
+let styleSaveTimer = null;
+let activeRenderCleanup = null;
+
+function isExtensionContextAlive() {
+  return !(typeof chrome !== "undefined" && chrome.runtime && "id" in chrome.runtime && !chrome.runtime.id);
+}
 
 function getVideoId() {
   return parseVideoId(location.href);
@@ -214,6 +222,9 @@ function setSubtitleDragHandleVisible(overlay, visible) {
   const handle = overlay?.querySelector('[data-role="subtitle-drag-handle"]');
   if (!handle) return;
   const shouldShow = visible || subtitleDragState?.overlay === overlay;
+  const nextFlag = shouldShow ? "1" : "0";
+  if (handle.dataset.visible === nextFlag) return;
+  handle.dataset.visible = nextFlag;
   handle.style.visibility = shouldShow ? "visible" : "hidden";
   handle.style.opacity = shouldShow ? "1" : "0";
   handle.style.transform = `translateX(-50%) translateY(${shouldShow ? "0" : "3px"})`;
@@ -226,6 +237,11 @@ function ensureOverlayHoverTracking() {
     if (event.pointerType === "touch" || subtitleDragState) return;
     const overlay = document.getElementById(OVERLAY_ID);
     if (!overlay || overlay.style.display === "none") return;
+    const target = event.target;
+    if (target instanceof Node && !target.closest?.(".html5-video-player")) {
+      setSubtitleDragHandleVisible(overlay, false);
+      return;
+    }
     const rect = overlay.getBoundingClientRect();
     const insideHoverZone = event.clientX >= rect.left
       && event.clientX <= rect.right
@@ -361,6 +377,10 @@ async function resetSubtitlePosition() {
 
 function clearOverlay() {
   renderGeneration += 1;
+  if (activeRenderCleanup) {
+    activeRenderCleanup();
+    activeRenderCleanup = null;
+  }
   activeRenderedCue = null;
   const overlay = document.getElementById(OVERLAY_ID);
   if (overlay) {
@@ -375,7 +395,26 @@ function clearOverlay() {
 }
 
 function findCurrentCue(cues, currentTime) {
-  return cues.find((item) => currentTime >= item.start && currentTime <= item.end);
+  if (!Array.isArray(cues) || !cues.length) return undefined;
+  let low = 0;
+  let high = cues.length - 1;
+  let candidate = -1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if (cues[mid].start <= currentTime) {
+      candidate = mid;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  if (candidate < 0) return undefined;
+  // Walk back briefly in case an earlier overlapping cue still covers currentTime.
+  for (let i = candidate; i >= 0 && candidate - i <= 4; i -= 1) {
+    const item = cues[i];
+    if (currentTime >= item.start && currentTime <= item.end) return item;
+  }
+  return undefined;
 }
 
 function sourceTextForTranslatedCue(cue, sourceCues) {
@@ -403,7 +442,10 @@ function applyTranslationSourceStatus(status) {
   };
 }
 
-function refreshTranslationSourceProviders() {
+function refreshTranslationSourceProviders(force = false) {
+  const now = Date.now();
+  if (!force && now - lastProviderRefreshAt < 15_000) return;
+  lastProviderRefreshAt = now;
   chrome.runtime.sendMessage({ type: "GET_LOCAL_STATUS" }).then(applyTranslationSourceStatus, () => {});
 }
 
@@ -511,7 +553,7 @@ async function stopPlaybackPreview() {
   if(old.sessionId)await chrome.runtime.sendMessage({type:"CLOSE_PLAYBACK_PREVIEW",payload:{sessionId:old.sessionId}}).catch(()=>{});
 }
 
-async function startPlaybackPreview(payload) {
+async function startPlaybackPreview(payload, restartCount = 0) {
   if(payload.usesNativeTargetTrack||isSameTranslationLanguage(payload.sourceLang,payload.targetLang))return;
   if(playbackPreview?.videoId===payload.videoId&&playbackPreview.targetLang===payload.targetLang&&playbackPreview.sourceLang===payload.sourceLang)return;
   await stopPlaybackPreview();
@@ -535,7 +577,11 @@ async function startPlaybackPreview(payload) {
     try{
       const data=await chrome.runtime.sendMessage({type:"UPDATE_PLAYBACK_PREVIEW",payload:{sessionId:state.sessionId,
         sequence,position:Math.max(0,video.currentTime||0),paused:video.paused||video.ended,seeking}});
-      if(data?.status===404&&playbackPreview===state){await stopPlaybackPreview();startPlaybackPreview(payload).catch(()=>{});return;}
+      if(data?.status===404&&playbackPreview===state){
+        await stopPlaybackPreview();
+        if(restartCount<2)setTimeout(()=>{if(getVideoId()===payload.videoId)startPlaybackPreview(payload,restartCount+1).catch(()=>{});},500*(restartCount+1));
+        return;
+      }
       await accept(data);
     }finally{state.busy=false;}
   };
@@ -543,7 +589,8 @@ async function startPlaybackPreview(payload) {
   listen("seeking",()=>{clearTimeout(state.seekTimer);state.seekTimer=null;send(true,true).catch(()=>{});});
   listen("seeked",()=>{clearTimeout(state.seekTimer);state.seekTimer=setTimeout(()=>{state.seekTimer=null;send(false,true).catch(()=>{});},500);});
   for(const event of ["playing","pause","ended"])listen(event,()=>send(false,true).catch(()=>{}));
-  const data=await chrome.runtime.sendMessage({type:"OPEN_PLAYBACK_PREVIEW",payload:{...payload,position:Math.max(0,video.currentTime||0),paused:video.paused||video.ended}}).catch(()=>null);
+  const openPayload={video:payload.video,sourceLang:payload.sourceLang,targetLang:payload.targetLang,captionType:payload.captionType,rawCues:payload.rawCues,position:Math.max(0,video.currentTime||0),paused:video.paused||video.ended};
+  const data=await chrome.runtime.sendMessage({type:"OPEN_PLAYBACK_PREVIEW",payload:openPayload}).catch(()=>null);
   if(playbackPreview!==state){if(data?.sessionId)chrome.runtime.sendMessage({type:"CLOSE_PLAYBACK_PREVIEW",payload:{sessionId:data.sessionId}}).catch(()=>{});return;}
   if(!data?.ok||data.disabled){await stopPlaybackPreview();return;}
   state.sessionId=data.sessionId;
@@ -554,6 +601,10 @@ async function startPlaybackPreview(payload) {
 async function renderSubtitles(cues, videoId, options = {}) {
   if (!videoId || getVideoId() !== videoId) return { loaded: false, reason: "video-changed" };
   const generation = ++renderGeneration;
+  if (typeof activeRenderCleanup === "function") {
+    activeRenderCleanup();
+    activeRenderCleanup = null;
+  }
   const video = await waitForVideoElement();
   if (getVideoId() !== videoId || generation !== renderGeneration) return { loaded: false, reason: "render-superseded" };
   if (!video) {
@@ -572,9 +623,11 @@ async function renderSubtitles(cues, videoId, options = {}) {
   const nativeTrack = options.nativeTrack === true;
   const sourceCues = normalizeSourceCues(options.sourceCues || []);
   const pendingText = options.pendingText || "";
+  const canListenToVideo = typeof video.addEventListener === "function" && typeof video.removeEventListener === "function";
+  let rafScheduled = false;
 
-  function tick() {
-    if (generation !== renderGeneration || getVideoId() !== videoId) return;
+  function renderFrame() {
+    if (generation !== renderGeneration || getVideoId() !== videoId) return false;
     const current = video.currentTime;
     const keepCurrentMachineCue = activeRenderedCue?.videoId === videoId
       && activeRenderedCue.kind === "machine"
@@ -598,8 +651,44 @@ async function renderSubtitles(cues, videoId, options = {}) {
       const sourceCue = pendingText ? findCurrentCue(sourceCues, current) : null;
       renderOverlayCue(overlay, sourceCue?.text || "", sourceCue ? pendingText : "", null);
     }
+    return true;
+  }
+
+  function scheduleTick() {
+    if (rafScheduled || generation !== renderGeneration || getVideoId() !== videoId) return;
+    rafScheduled = true;
     requestAnimationFrame(tick);
   }
+
+  function tick() {
+    rafScheduled = false;
+    if (!renderFrame()) return;
+    // Pause the 60fps loop while the video is paused/ended; video events will wake it up.
+    if (!canListenToVideo || (!video.paused && !video.ended)) {
+      scheduleTick();
+    }
+  }
+
+  if (canListenToVideo) {
+    const wake = () => {
+      if (generation !== renderGeneration || getVideoId() !== videoId) {
+        cleanup();
+        return;
+      }
+      renderFrame();
+      if (!video.paused && !video.ended) scheduleTick();
+    };
+    const cleanup = () => {
+      video.removeEventListener("playing", wake);
+      video.removeEventListener("seeked", wake);
+      video.removeEventListener("timeupdate", wake);
+    };
+    video.addEventListener("playing", wake);
+    video.addEventListener("seeked", wake);
+    video.addEventListener("timeupdate", wake);
+    if (typeof activeRenderCleanup !== "undefined") activeRenderCleanup = cleanup;
+  }
+
   tick();
   return { loaded: true, cueCount: translatedCues.length };
 }
@@ -677,9 +766,19 @@ function startPartialSubtitlePolling(jobId, videoId = getVideoId(), sourceCues =
   loadedPartialCueCount = 0;
   loadedMachineChunkCount = 0;
   loadedMachineCueCount = 0;
-  partialSubtitlePollTimer = setInterval(() => {
-    pollPartialSubtitles(jobId, videoId).catch(() => {});
-  }, PARTIAL_SUBTITLE_POLL_INTERVAL_MS);
+  let inFlight = false;
+  const runPoll = () => {
+    if (!isExtensionContextAlive()) {
+      stopPartialSubtitlePolling();
+      return;
+    }
+    if (inFlight) return;
+    inFlight = true;
+    pollPartialSubtitles(jobId, videoId)
+      .catch(() => {})
+      .finally(() => { inFlight = false; });
+  };
+  partialSubtitlePollTimer = setInterval(runPoll, PARTIAL_SUBTITLE_POLL_INTERVAL_MS);
   if (partialSourceCues.length || machinePreviewCues.length) {
     renderSubtitles([], videoId, {
       machineCues: machinePreviewVideoId === videoId ? machinePreviewCues : [],
@@ -687,7 +786,7 @@ function startPartialSubtitlePolling(jobId, videoId = getVideoId(), sourceCues =
       pendingText: PENDING_TRANSLATION_TEXT
     }).catch(() => {});
   }
-  pollPartialSubtitles(jobId, videoId).catch(() => {});
+  runPoll();
 }
 
 function stopPartialSubtitlePolling() {
@@ -870,8 +969,12 @@ async function prepareAiSubtitles() {
 function normalizeApiBase(value) {
   try {
     const url = new URL(value);
-    if (["127.0.0.1", "localhost", "[::1]"].includes(url.hostname)
-        && ["http:", "https:"].includes(url.protocol)) return String(value).replace(/\/$/, "");
+    if (url.protocol === "http:"
+        && !url.username
+        && !url.password
+        && ["127.0.0.1", "localhost"].includes(url.hostname)) {
+      return String(value).replace(/\/$/, "");
+    }
   } catch { /* Use the local application by default. */ }
   return DEFAULT_API_BASE;
 }
@@ -883,29 +986,25 @@ async function syncPreferencesFromApp() {
 
 async function prepareAiSubtitlesForVideo(videoId) {
   await syncPreferencesFromApp().catch(() => null);
-  const { settings = {}, pendingJobs = [] } = await chrome.storage.local.get([
+  const { settings = {}, sessionToken } = await chrome.storage.local.get([
     "settings",
-    "pendingJobs"
+    "sessionToken"
   ]);
-  let { sessionToken } = await chrome.storage.local.get(["sessionToken"]);
-  const effectiveSettings = {
-    ...settings,
-    apiBase: normalizeApiBase(settings.apiBase)
-  };
+  let hasSession = Boolean(sessionToken);
 
-  if (!sessionToken) {
+  if (!hasSession) {
     const session = await chrome.runtime.sendMessage({ type: "ENSURE_SESSION" }).catch(() => null);
-    sessionToken = session?.sessionToken || "";
+    hasSession = Boolean(session?.ok);
   }
 
-  if (!sessionToken) {
+  if (!hasSession) {
     throw new Error("请打开 VidLingo，并在插件设置中连接本机应用。");
   }
 
   const video = await collectVideoPayload(videoId);
-  const targetLang = effectiveSettings.targetLang || "zh-Hans";
+  const targetLang = settings.targetLang || "zh-Hans";
   const nativeTargetTrack = selectTargetCaptionTrack(video.captionTracks, targetLang);
-  const track = nativeTargetTrack || selectCaptionTrack(video.captionTracks, effectiveSettings.sourceLang || "en", effectiveSettings.sourceCaptionPriority);
+  const track = nativeTargetTrack || selectCaptionTrack(video.captionTracks, settings.sourceLang || "en", settings.sourceCaptionPriority);
   const rawCues = await fetchCaptionCues(track);
   if (!rawCues.length) throw new Error("Caption track exists, but no usable cues were downloaded.");
 
@@ -914,11 +1013,9 @@ async function prepareAiSubtitlesForVideo(videoId) {
   return {
     ok: true,
     payload: {
-      sessionToken,
-      pendingJobs,
       videoId,
       video: video.video,
-      sourceLang: track.languageCode || effectiveSettings.sourceLang || "en",
+      sourceLang: track.languageCode || settings.sourceLang || "en",
       targetLang,
       usesNativeTargetTrack: Boolean(nativeTargetTrack),
       styleId: "accurate",
@@ -930,7 +1027,7 @@ async function prepareAiSubtitlesForVideo(videoId) {
       characterCount,
       totalSeconds,
       captionType: track.isAuto ? "auto" : "manual",
-      sourceLang: track.languageCode || effectiveSettings.sourceLang || "en",
+      sourceLang: track.languageCode || settings.sourceLang || "en",
       targetLang,
       usesNativeTargetTrack: Boolean(nativeTargetTrack),
     }
@@ -1274,9 +1371,10 @@ async function initializeCaptionSession(videoId) {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (getVideoId() !== videoId || userChangedCaptions) return false;
       const request = performance.getEntriesByType("resource").find(entry => {
+        if (entry.startTime < startedAt || !entry.name.includes("/api/timedtext")) return false;
         try {
           const url = new URL(entry.name);
-          return entry.startTime >= startedAt && url.origin === "https://www.youtube.com"
+          return url.origin === "https://www.youtube.com"
             && url.pathname === "/api/timedtext" && url.searchParams.get("v") === videoId
             && !url.searchParams.has("tlang") && url.searchParams.has("pot");
         } catch { return false; }
@@ -1300,6 +1398,7 @@ async function initializeCaptionSession(videoId) {
 }
 
 function isCaptionProofUrl(name, videoId) {
+  if (typeof name !== "string" || !name.includes("/api/timedtext")) return false;
   try {
     const url = new URL(name);
     return url.origin === "https://www.youtube.com" && url.pathname === "/api/timedtext"
@@ -1334,6 +1433,7 @@ function captionRequestUrls(track) {
   const session = [];
   const observed = [...recentCaptionRequestUrls, ...(performance.getEntriesByType("resource") || []).map((entry) => entry.name)];
   for (const name of [...new Set(observed)].reverse()) {
+    if (typeof name !== "string" || !name.includes("/api/timedtext")) continue;
     try {
       const url = new URL(name);
       if (url.origin !== "https://www.youtube.com" || url.pathname !== "/api/timedtext") continue;
@@ -1638,6 +1738,10 @@ function ensurePlayerControl() {
   if (!player || !controls) return false;
   ensurePlayerControlStyles();
 
+  const settingsButton = controls.querySelector(".ytp-settings-button");
+  const settingsControl = settingsButton
+    ? [...controls.children].find((child) => child === settingsButton || child.contains(settingsButton))
+    : null;
   let button = document.getElementById(PLAYER_BUTTON_ID);
   if (!button) {
     button = document.createElement("button");
@@ -1655,10 +1759,8 @@ function ensurePlayerControl() {
       event.stopPropagation();
       togglePlayerPanel();
     });
-    const settingsButton = controls.querySelector(".ytp-settings-button");
-    const settingsControl = settingsButton
-      ? [...controls.children].find((child) => child === settingsButton || child.contains(settingsButton))
-      : null;
+    controls.insertBefore(button, settingsControl || controls.firstChild);
+  } else if (button.parentElement !== controls) {
     controls.insertBefore(button, settingsControl || controls.firstChild);
   }
 
@@ -1697,11 +1799,11 @@ async function refreshPlayerPanel() {
   const videoId = getVideoId();
   const revision = panelStateRevision;
   const canUpdateStatus = () => getVideoId() === videoId && revision === panelStateRevision && !panelActionInProgress;
-  const { settings = {}, pendingJobs = [], fallbackJobs = [] } = await chrome.storage.local.get(["settings", "pendingJobs", "fallbackJobs"]);
-  let { sessionToken } = await chrome.storage.local.get(["sessionToken"]);
-  if (!sessionToken) {
+  const { settings = {}, pendingJobs = [], fallbackJobs = [], sessionToken } = await chrome.storage.local.get(["settings", "pendingJobs", "fallbackJobs", "sessionToken"]);
+  let hasSession = Boolean(sessionToken);
+  if (!hasSession) {
     const session = await chrome.runtime.sendMessage({ type: "ENSURE_SESSION" }).catch(() => null);
-    sessionToken = session?.sessionToken || "";
+    hasSession = Boolean(session?.ok);
   }
   const style = { ...DEFAULT_SUBTITLE_STYLE, ...(settings.subtitleStyle || {}) };
   panel.querySelector('[data-setting="autoTranslate"]').checked = settings.autoTranslate === true;
@@ -1724,7 +1826,7 @@ async function refreshPlayerPanel() {
     setPanelState("idle", "请先打开 YouTube 视频");
     return;
   }
-  if (!sessionToken) {
+  if (!hasSession) {
     setPanelState("connect", "请在插件设置中连接本机应用");
     return;
   }
@@ -1894,7 +1996,22 @@ async function handlePanelChange(event) {
 function handlePanelStyleInput(event) {
   const key = event.target.dataset.style;
   if (!key) return;
-  savePanelSubtitleStyle().catch(() => {});
+  const panel = document.getElementById(PLAYER_PANEL_ID);
+  if (!panel) return;
+  const previewStyle = {
+    ...currentSubtitleStyle,
+    fontSize: Number(panel.querySelector('[data-style="fontSize"]').value),
+    sourceFontSize: Number(panel.querySelector('[data-style="sourceFontSize"]').value),
+    positionPercent: Number(panel.querySelector('[data-style="positionPercent"]').value),
+    backgroundOpacity: Number(panel.querySelector('[data-style="backgroundOpacity"]').value)
+  };
+  applySubtitleStyle(previewStyle);
+  syncPanelStyleControls(previewStyle);
+  if (styleSaveTimer) clearTimeout(styleSaveTimer);
+  styleSaveTimer = setTimeout(() => {
+    styleSaveTimer = null;
+    savePanelSubtitleStyle().catch(() => {});
+  }, 200);
 }
 
 async function savePanelSubtitleStyle() {
@@ -1934,10 +2051,13 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
     autoTranslationRun++;
     autoTranslationVideoId = videoId;
   }
+  const actionGeneration = ++panelActionGeneration;
+  const isCurrentAction = () => getVideoId() === videoId && actionGeneration === panelActionGeneration;
   panelActionInProgress = true;
   setPanelState("working", automatic ? "已开启自动翻译，正在检查字幕…" : "正在提取视频字幕…");
   try {
     const connection = await chrome.runtime.sendMessage({ type: "ENSURE_SESSION" });
+    if (!isCurrentAction()) return;
     if (!connection?.ok) throw new Error("请在插件设置中连接 VidLingo 本机应用。");
     const preparation = preparedPayload
       ? { payload: preparedPayload }
@@ -1945,20 +2065,24 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
         if (!forceRegenerate && (await loadSavedSubtitle(videoId)).loaded) return null;
         throw error;
       });
+    if (!isCurrentAction()) return;
     if (!preparation) {
       setPanelState("ready", "已加载现有 AI 字幕");
       return;
     }
     if (preparation.payload.usesNativeTargetTrack) {
       const rendered = await renderSubtitles(preparation.payload.rawCues, videoId, { nativeTrack: true });
+      if (!isCurrentAction()) return;
       setPanelState("native", rendered.loaded
         ? nativeTrackMessage(preparation.payload.sourceLang)
         : "已找到目标语言原生字幕，但播放器尚未就绪");
       return;
     }
     await startPlaybackPreview(preparation.payload);
-    const { pendingJobs = [] } = await chrome.storage.local.get(["pendingJobs"]);
-    const pending = pendingJobs.find((job) => job.videoId === videoId);
+    if (!isCurrentAction()) return;
+    const { pendingJobs = [], fallbackJobs = [] } = await chrome.storage.local.get(["pendingJobs", "fallbackJobs"]);
+    if (!isCurrentAction()) return;
+    const pending = pendingJobs.find((job) => job.videoId === videoId) || fallbackJobs.find((job) => job.videoId === videoId);
     if (pending) {
       startPartialSubtitlePolling(pending.jobId, videoId, preparation.payload.rawCues);
       startPanelJobPolling(pending.jobId, videoId);
@@ -1970,13 +2094,16 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
     }
     if (!forceRegenerate) {
       const existing = await tryLoadSubtitle().catch(() => null);
+      if (!isCurrentAction()) return;
       if (existing?.loaded) {
         await stopPlaybackPreview();
+        if (!isCurrentAction()) return;
         setPanelState("ready", "已加载现有 AI 字幕");
         return;
       }
     }
     const result = await generateAiSubtitles(forceRegenerate, preparation.payload);
+    if (!isCurrentAction()) return;
     if (!result?.ok) throw new Error(result?.error || "创建翻译任务失败");
     if (result.nativeTrack) {
       setPanelState("native", nativeTrackMessage(result.sourceLang));
@@ -1985,17 +2112,18 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
     setPanelState("working", "翻译任务已开始");
     startPanelJobPolling(result.jobId, videoId);
   } catch (error) {
+    if (!isCurrentAction()) return;
     const message = error?.message || String(error);
-    if (error?.code === CAPTIONS_NEEDED && getVideoId() === videoId) {
+    if (error?.code === CAPTIONS_NEEDED) {
       setPanelState("waiting", message);
       showCaptionGuide(videoId, () => startTranslationFromPlayer(forceRegenerate));
       return;
     }
-    const needsConnection = /session|401|连接|本机应用/i.test(message);
+    const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo/i.test(message);
     if(playbackPreview&&!needsConnection)setPanelState("working","系统翻译已启动，AI 暂不可用");
     else setPanelState(needsConnection ? "connect" : "error", message);
   } finally {
-    panelActionInProgress = false;
+    if (actionGeneration === panelActionGeneration) panelActionInProgress = false;
   }
 }
 
@@ -2023,9 +2151,17 @@ async function stopTranslationFromPlayer() {
     await stopPlaybackPreview();
     const result = jobId ? await chrome.runtime.sendMessage({ type: "STOP_SUBTITLE_JOB", jobId }) : {ok:true};
     if (!result?.ok) throw new Error(result?.error || "停止任务失败");
-    // Load the final stored batches once before stopping polling.
-    if(jobId)await pollPartialSubtitles(jobId, videoId).catch(() => {});
-    await renderSubtitles(playbackAiCues,videoId,{machineCues:machinePreviewCues}).catch(()=>{});
+    // Load the final stored batches once before stopping polling; only fall back to
+    // playback preview cues when there was no backend job (or it had no saved cues).
+    if (jobId) {
+      const beforeGen = renderGeneration;
+      await pollPartialSubtitles(jobId, videoId).catch(() => {});
+      if (renderGeneration === beforeGen && (playbackAiCues.length || machinePreviewCues.length)) {
+        await renderSubtitles(playbackAiCues, videoId, { machineCues: machinePreviewCues, pendingText: "" }).catch(() => {});
+      }
+    } else {
+      await renderSubtitles(playbackAiCues, videoId, { machineCues: machinePreviewCues, pendingText: "" }).catch(() => {});
+    }
     stopPartialSubtitlePolling();
     stopPanelJobPolling();
     currentPanelJobId = "";
@@ -2042,54 +2178,65 @@ function startPanelJobPolling(jobId, videoId) {
   stopPanelJobPolling();
   currentPanelJobId = jobId;
   const pollGeneration = panelJobPollGeneration;
+  let inFlight = false;
   const poll = async () => {
+    if (typeof isExtensionContextAlive === "function" && !isExtensionContextAlive()) {
+      stopPanelJobPolling();
+      return;
+    }
+    if (inFlight) return;
     if (getVideoId() !== videoId) {
       stopPanelJobPolling();
       return;
     }
-    const result = await chrome.runtime.sendMessage({ type: "GET_JOB_STATUS", jobId }).catch(() => null);
-    const job = result?.job;
-    if (!result?.ok || !job || pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
-    if (job.status === "completed") {
-      const partial = await chrome.runtime.sendMessage({ type: "GET_PARTIAL_SUBTITLES", jobId }).catch(() => null);
-      if (pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
-      const loaded = await loadCompletedJobSubtitles(partial, videoId).catch(() => null);
-      if (pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
-      if (!loaded?.loaded) {
-        setPanelState("error", "AI 字幕已生成，但加载失败，正在重试…");
-        return;
-      }
-      stopPanelJobPolling();
-      await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
-      setPanelState("ready", "AI 字幕已生成并加载");
-    } else if (job.status === "failed") {
-      if (playbackPreview?.videoId === videoId) {
-        setPanelState("fallback", `AI 翻译已中断：${job.error || "请求失败"}。当前使用系统翻译，可重试 AI。`);
-        return;
-      }
-      updateMachinePreviewFeedback(job.machineTranslation, videoId);
-      if (["running", "waiting"].includes(job.machineTranslation?.state)) {
-        setPanelState("working", machineTranslationStatus(job.machineTranslation));
-      } else {
-        stopPanelJobPolling();
-        if (job.machineTranslation?.state === "completed") {
-          await pollPartialSubtitles(jobId, videoId).catch(() => {});
-          setPanelState("ready", machineTranslationStatus(job.machineTranslation));
-        } else {
-          setPanelState("error", job.machineTranslation?.error || job.error || "翻译失败，请重试");
+    inFlight = true;
+    try {
+      const result = await chrome.runtime.sendMessage({ type: "GET_JOB_STATUS", jobId }).catch(() => null);
+      const job = result?.job;
+      if (!result?.ok || !job || pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
+      if (job.status === "completed") {
+        const partial = await chrome.runtime.sendMessage({ type: "GET_PARTIAL_SUBTITLES", jobId }).catch(() => null);
+        if (pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
+        const loaded = await loadCompletedJobSubtitles(partial, videoId).catch(() => null);
+        if (pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
+        if (!loaded?.loaded) {
+          setPanelState("error", "AI 字幕已生成，但加载失败，正在重试…");
+          return;
         }
+        stopPanelJobPolling();
+        await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
+        setPanelState("ready", "AI 字幕已生成并加载");
+      } else if (job.status === "failed") {
+        if (playbackPreview?.videoId === videoId) {
+          setPanelState("fallback", `AI 翻译已中断：${job.error || "请求失败"}。当前使用系统翻译，可重试 AI。`);
+          return;
+        }
+        updateMachinePreviewFeedback(job.machineTranslation, videoId);
+        if (["running", "waiting"].includes(job.machineTranslation?.state)) {
+          setPanelState("working", machineTranslationStatus(job.machineTranslation));
+        } else {
+          stopPanelJobPolling();
+          if (job.machineTranslation?.state === "completed") {
+            await pollPartialSubtitles(jobId, videoId).catch(() => {});
+            setPanelState("ready", machineTranslationStatus(job.machineTranslation));
+          } else {
+            setPanelState("error", job.machineTranslation?.error || job.error || "翻译失败，请重试");
+          }
+        }
+      } else if (job.status === "cancelled") {
+        await stopPlaybackPreview();
+        stopPanelJobPolling();
+        await pollPartialSubtitles(jobId, videoId).catch(() => {});
+        stopPartialSubtitlePolling();
+        await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
+        currentPanelJobId = "";
+        setPanelState("idle", "任务已停止，已生成的字幕保留");
+      } else {
+        updateMachinePreviewFeedback(job.machineTranslation, videoId);
+        setPanelState("working", `翻译中 · ${Number(job.progress || 0)}%`);
       }
-    } else if (job.status === "cancelled") {
-      await stopPlaybackPreview();
-      stopPanelJobPolling();
-      await pollPartialSubtitles(jobId, videoId).catch(() => {});
-      stopPartialSubtitlePolling();
-      await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
-      currentPanelJobId = "";
-      setPanelState("idle", "任务已停止，已生成的字幕保留");
-    } else {
-      updateMachinePreviewFeedback(job.machineTranslation, videoId);
-      setPanelState("working", `翻译中 · ${Number(job.progress || 0)}%`);
+    } finally {
+      inFlight = false;
     }
   };
   panelJobPollTimer = setInterval(poll, 2500);
@@ -2113,7 +2260,7 @@ function cancelAutoTranslationRetry() {
 function scheduleAutoTranslationRetry(error, videoId, runId) {
   if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
   const message = error?.message || String(error);
-  const needsConnection = /session|401|连接|本机应用/i.test(message);
+  const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo/i.test(message);
   const retryable = /字幕|caption|fetch|network|HTTP|timeout|超时/i.test(message);
   if (needsConnection || !retryable || autoTranslationRetryCount >= 3) {
     setPanelState(needsConnection ? "connect" : "error", message);
@@ -2178,9 +2325,8 @@ async function maybeAutoTranslateCurrentVideo() {
       return;
     }
     await startPlaybackPreview(preparation.payload);
-    const { pendingJobs = [] } = await chrome.storage.local.get(["pendingJobs"]);
+    const { pendingJobs = [], fallbackJobs = [] } = await chrome.storage.local.get(["pendingJobs", "fallbackJobs"]);
     if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
-    const { fallbackJobs = [] } = await chrome.storage.local.get(["fallbackJobs"]);
     const pending = pendingJobs.find((job) => job.videoId === videoId) || fallbackJobs.find(job => job.videoId === videoId);
     if (pending) {
       startPartialSubtitlePolling(pending.jobId, videoId);
@@ -2222,6 +2368,7 @@ function handlePlayerPageChange() {
     subtitlePreparationCache = null;
     machinePreviewVideoId = "";
     machinePreviewCues = [];
+    if (typeof panelActionGeneration === "number") panelActionGeneration += 1;
     panelActionInProgress = false;
     setPanelState("idle", "就绪");
   }
@@ -2246,10 +2393,21 @@ document.addEventListener("click", (event) => {
   button?.setAttribute("aria-expanded", "false");
 });
 
-let lastUrl = "";
-setInterval(() => {
-  if (location.href !== lastUrl) {
-    lastUrl = location.href;
+window.addEventListener("pagehide", () => {
+  stopPlaybackPreview().catch(() => {});
+});
+
+let lastNavigationKey = `${getVideoId()}:${location.pathname}`;
+function syncNavigationState() {
+  if (!isExtensionContextAlive()) {
+    if (navigationTimer) clearInterval(navigationTimer);
+    stopPartialSubtitlePolling();
+    stopPanelJobPolling();
+    return;
+  }
+  const nextKey = `${getVideoId()}:${location.pathname}`;
+  if (nextKey !== lastNavigationKey) {
+    lastNavigationKey = nextKey;
     tryLoadSubtitle().catch(() => {});
     resumePendingPartialPolling().catch(() => {});
     handlePlayerPageChange();
@@ -2260,7 +2418,10 @@ setInterval(() => {
       console.warn("[YouTube AI Subtitle] Could not attach player control:", error);
     }
   }
-}, 250);
+}
+
+window.addEventListener("yt-navigate-finish", syncNavigationState);
+const navigationTimer = setInterval(syncNavigationState, 500);
 
 try { observeCaptionRequests(); } catch { /* Resource timing may be unavailable. */ }
 tryLoadSubtitle().catch(() => {});

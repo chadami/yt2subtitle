@@ -10,24 +10,24 @@ struct AISummary: Decodable, Equatable {
     let model: String
 }
 
-struct QueueSummary: Decodable {
+struct QueueSummary: Decodable, Equatable {
     let running: Int
     let pending: Int
 }
 
-struct JobCounts: Decodable {
+struct JobCounts: Decodable, Equatable {
     let active: Int
     let completed: Int
 }
 
-enum ExtensionConnection: String, Decodable {
+enum ExtensionConnection: String, Decodable, Equatable {
     case never
     case seen
     case online
     case offline
 }
 
-struct LocalStatus: Decodable {
+struct LocalStatus: Decodable, Equatable {
     let ok: Bool
     let mode: String
     let port: Int
@@ -41,15 +41,7 @@ struct LocalStatus: Decodable {
     let jobs: JobCounts
 }
 
-struct LocalSession: Decodable {
-    let token: String
-    let userId: String
-    let apiBase: String
-    let version: String?
-    let ai: AISummary
-}
-
-struct JobSummary: Decodable, Identifiable {
+struct JobSummary: Decodable, Identifiable, Equatable {
     let jobId: String
     var status: String
     var machineTranslationState: String?
@@ -134,16 +126,23 @@ enum LocalAPI {
     private static func buildRequest(
         base: String,
         path: String,
+        queryItems: [URLQueryItem]? = nil,
         method: String,
         token: String?,
-        body: [String: Any]?
+        body: [String: Any]?,
+        timeout: TimeInterval = 10
     ) -> URLRequest? {
-        guard let url = URL(string: base + path) else { return nil }
-        var request = URLRequest(url: url)
+        guard var components = URLComponents(string: base) else { return nil }
+        components.path = path
+        if let queryItems, !queryItems.isEmpty {
+            components.queryItems = queryItems
+        }
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = method
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
         if let body {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try? JSONSerialization.data(withJSONObject: body)
         }
         return request
@@ -157,8 +156,9 @@ enum LocalAPI {
         return try JSONDecoder().decode(type, from: data)
     }
 
-    static func health(base: String) async -> Bool {
-        guard let request = buildRequest(base: base, path: "/health", method: "GET", token: nil, body: nil) else { return false }
+    static func health(base: String, token: String? = nil) async -> Bool {
+        let path = token?.isEmpty == false ? "/api/local/status" : "/health"
+        guard let request = buildRequest(base: base, path: path, method: "GET", token: token, body: nil, timeout: 2) else { return false }
         do {
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return false }
@@ -178,7 +178,8 @@ enum LocalAPI {
     }
 
     static func stopJob(base: String, token: String, jobId: String) async throws {
-        guard let request = buildRequest(base: base, path: "/api/jobs/\(jobId)/cancel", method: "POST", token: token, body: nil) else {
+        let encodedId = jobId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? jobId
+        guard let request = buildRequest(base: base, path: "/api/jobs/\(encodedId)/cancel", method: "POST", token: token, body: nil) else {
             throw LocalAPIError.badURL
         }
         let (data, response) = try await session.data(for: request)
@@ -187,8 +188,8 @@ enum LocalAPI {
     }
 
     static func history(base: String, token: String, cursor: String? = nil) async throws -> JobHistory {
-        let path = "/api/jobs/history" + (cursor.map { "?cursor=\($0)" } ?? "")
-        guard let request = buildRequest(base: base, path: path, method: "GET", token: token, body: nil) else {
+        let queryItems = cursor.map { [URLQueryItem(name: "cursor", value: $0)] }
+        guard let request = buildRequest(base: base, path: "/api/jobs/history", queryItems: queryItems, method: "GET", token: token, body: nil) else {
             throw LocalAPIError.badURL
         }
         let (data, response) = try await session.data(for: request)
@@ -204,7 +205,8 @@ enum LocalAPI {
             path: "/api/ai/models",
             method: "POST",
             token: token,
-            body: payload
+            body: payload,
+            timeout: 25
         ) else { throw LocalAPIError.badURL }
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw LocalAPIError.badURL }

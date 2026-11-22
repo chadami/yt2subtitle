@@ -88,6 +88,8 @@ final class AppModel: ObservableObject {
     private var cachedGoogleKey = ""
     private var credentialsError: String?
     private var pollingTask: Task<Void, Never>?
+    private var fetchModelsTask: Task<Void, Never>?
+    private var jobsMutationGeneration = 0
     private var childSubscriptions: Set<AnyCancellable> = []
 
     init() {
@@ -109,9 +111,17 @@ final class AppModel: ObservableObject {
             banner = Banner(text: error.localizedDescription, kind: .error)
         }
 
-        server.objectWillChange.sink { [weak self] in
+        AppDelegate.registeredModel = self
+
+        // Forward only server state/port changes (not streaming logs) to avoid global redraw storms.
+        Publishers.Merge(
+            server.$state.dropFirst().map { _ in () },
+            server.$port.dropFirst().map { _ in () }
+        )
+        .sink { [weak self] in
             self?.objectWillChange.send()
-        }.store(in: &childSubscriptions)
+        }
+        .store(in: &childSubscriptions)
         translationInstaller.objectWillChange.sink { [weak self] in
             self?.objectWillChange.send()
         }.store(in: &childSubscriptions)
@@ -176,6 +186,7 @@ final class AppModel: ObservableObject {
 
     func restartServer() {
         guard ensureCredentials() else { return }
+        preferencesLoaded = false
         server.restart(options: launchOptions())
     }
 
@@ -211,6 +222,30 @@ final class AppModel: ObservableObject {
 
     // MARK: - AI settings
 
+    private func normalizedBaseURL(_ raw: String) -> String {
+        raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+    }
+
+    private func validateBaseURL(_ baseUrl: String) -> String? {
+        guard let url = URL(string: baseUrl),
+              ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+              url.host?.isEmpty == false,
+              url.user == nil,
+              url.password == nil else {
+            return "Base URL 需要以 http:// 或 https:// 开头，且不能包含账号密码"
+        }
+        return nil
+    }
+
+    func cancelModelFetch() {
+        fetchModelsTask?.cancel()
+        fetchModelsTask = nil
+        isLoadingModels = false
+        models = []
+    }
+
     func fetchModels() {
         let key = apiKeyDraft.isEmpty ? savedAPIKey : apiKeyDraft
         guard !key.isEmpty else {
@@ -221,36 +256,42 @@ final class AppModel: ObservableObject {
             banner = Banner(text: "服务未运行，先启动服务再获取模型", kind: .error)
             return
         }
-        let baseUrl = useCustomEndpointDraft
-            ? baseUrlDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-            : ""
+        let baseUrl = useCustomEndpointDraft ? normalizedBaseURL(baseUrlDraft) : ""
         let provider = useCustomEndpointDraft ? customProtocolDraft : providerDraft
         if useCustomEndpointDraft && baseUrl.isEmpty {
             banner = Banner(text: "请先填写自定义 Base URL", kind: .error)
             return
         }
-        if !baseUrl.isEmpty && !(baseUrl.lowercased().hasPrefix("http://") || baseUrl.lowercased().hasPrefix("https://")) {
-            banner = Banner(text: "Base URL 需要以 http:// 或 https:// 开头", kind: .error)
+        if !baseUrl.isEmpty, let validationError = validateBaseURL(baseUrl) {
+            banner = Banner(text: validationError, kind: .error)
             return
         }
+        fetchModelsTask?.cancel()
         isLoadingModels = true
-        Task {
-            defer { isLoadingModels = false }
+        fetchModelsTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.isLoadingModels = false
+                }
+            }
             do {
                 let result = try await LocalAPI.models(
-                    base: server.baseURL,
-                    token: localToken,
+                    base: self.server.baseURL,
+                    token: self.localToken,
                     provider: provider,
                     apiKey: key,
                     baseUrl: baseUrl
                 )
-                models = result
-                if !result.isEmpty && !result.contains(modelDraft) {
-                    modelDraft = result.first ?? modelDraft
+                guard !Task.isCancelled else { return }
+                self.models = result
+                if !result.isEmpty && !result.contains(self.modelDraft) {
+                    self.modelDraft = result.first ?? self.modelDraft
                 }
-                banner = Banner(text: "已获取 \(result.count) 个可用模型", kind: .success)
+                self.banner = Banner(text: "已获取 \(result.count) 个可用模型", kind: .success)
             } catch {
-                banner = Banner(text: "获取模型失败：\(error.localizedDescription)", kind: .error)
+                guard !Task.isCancelled else { return }
+                self.banner = Banner(text: "获取模型失败：\(error.localizedDescription)", kind: .error)
             }
         }
     }
@@ -262,19 +303,15 @@ final class AppModel: ObservableObject {
             return
         }
         let model = modelDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let baseUrl = baseUrlDraft
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "/+$", with: "", options: .regularExpression)
+        let baseUrl = normalizedBaseURL(baseUrlDraft)
 
         if useCustomEndpointDraft {
             guard !baseUrl.isEmpty else {
                 banner = Banner(text: "请填写自定义 Base URL", kind: .error)
                 return
             }
-            guard let url = URL(string: baseUrl),
-                  ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
-                  url.host?.isEmpty == false, url.user == nil, url.password == nil else {
-                banner = Banner(text: "Base URL 需要以 http:// 或 https:// 开头", kind: .error)
+            if let validationError = validateBaseURL(baseUrl) {
+                banner = Banner(text: validationError, kind: .error)
                 return
             }
             guard !model.isEmpty else {
@@ -397,17 +434,20 @@ final class AppModel: ObservableObject {
         }
         config.port = port
         AppPaths.saveConfig(config)
-        banner = Banner(text: "端口已改为 \(port)，服务正在重启", kind: .success)
+        preferencesLoaded = false
         if server.isRunning {
+            banner = Banner(text: "端口已改为 \(port)，服务正在重启", kind: .success)
             restartServer()
+        } else {
+            banner = Banner(text: "端口已改为 \(port)，下次启动服务生效", kind: .success)
         }
     }
 
     func setLaunchAtLogin(_ enabled: Bool) {
-        config.launchAtLogin = enabled
-        AppPaths.saveConfig(config)
         do {
             try LaunchAtLogin.setEnabled(enabled)
+            config.launchAtLogin = enabled
+            AppPaths.saveConfig(config)
             banner = Banner(text: enabled ? "已设置开机启动" : "已关闭开机启动", kind: .success)
         } catch {
             banner = Banner(text: "设置开机启动失败：\(error.localizedDescription)", kind: .error)
@@ -446,13 +486,9 @@ final class AppModel: ObservableObject {
     }
 
     var extensionLastSeenDescription: String? {
-        guard let value = status?.extensionLastSeenAt else { return nil }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: value) else { return nil }
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh-Hans")
-        return formatter.localizedString(for: date, relativeTo: Date())
+        guard let value = status?.extensionLastSeenAt,
+              let date = DateFormatting.parseISO8601(value) else { return nil }
+        return DateFormatting.relativeFull(date)
     }
 
     func openChromeWebStore() {
@@ -465,14 +501,13 @@ final class AppModel: ObservableObject {
     }
 
     func openChromeExtensions() {
-        let chrome = URL(fileURLWithPath: "/Applications/Google Chrome.app")
-        guard FileManager.default.fileExists(atPath: chrome.path) else {
+        guard let chrome = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.google.Chrome") else {
             banner = Banner(text: "没有找到 Google Chrome，请手动打开扩展管理页", kind: .error)
             return
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
-        process.arguments = ["-a", "Google Chrome", "chrome://extensions/"]
+        process.arguments = ["-a", chrome.path, "chrome://extensions/"]
         try? process.run()
     }
 
@@ -559,6 +594,7 @@ final class AppModel: ObservableObject {
             defer { stoppingJobIDs.remove(job.id) }
             do {
                 try await LocalAPI.stopJob(base: server.baseURL, token: localToken, jobId: job.id)
+                jobsMutationGeneration += 1
                 if let index = jobs.firstIndex(where: { $0.id == job.id }) {
                     jobs[index].status = "cancelled"
                     jobs[index].machineTranslationState = "cancelled"
@@ -577,6 +613,7 @@ final class AppModel: ObservableObject {
             defer { isLoadingHistory = false }
             do {
                 let page = try await LocalAPI.history(base: server.baseURL, token: localToken, cursor: cursor)
+                jobsMutationGeneration += 1
                 let existing = Set(jobs.map(\.id))
                 jobs.append(contentsOf: page.history.filter { !existing.contains($0.id) })
                 historyCursor = page.nextCursor
@@ -595,26 +632,45 @@ final class AppModel: ObservableObject {
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
+                let hasVisibleWindow = NSApp.windows.contains { $0.isVisible }
                 if self.server.isRunning {
-                    if let fresh = try? await LocalAPI.status(base: self.server.baseURL, token: self.localToken) {
+                    let base = self.server.baseURL
+                    let token = self.localToken
+                    let shouldFetchHistory = hasVisibleWindow
+                        && (self.section == .overview || self.section == .history || self.jobs.isEmpty)
+                        && !self.isLoadingHistory
+                    let mutationBefore = self.jobsMutationGeneration
+                    async let statusTask = try? LocalAPI.status(base: base, token: token)
+                    async let historyTask: JobHistory? = shouldFetchHistory
+                        ? (try? LocalAPI.history(base: base, token: token))
+                        : nil
+                    let (freshStatus, freshHistory) = await (statusTask, historyTask)
+                    if let fresh = freshStatus, self.status != fresh {
                         self.status = fresh
                     }
-                    if !self.isLoadingHistory,
-                       let page = try? await LocalAPI.history(base: self.server.baseURL, token: self.localToken) {
+                    if let page = freshHistory, mutationBefore == self.jobsMutationGeneration {
                         // Keep older loaded pages while refreshing recent task statuses.
                         let recentIDs = Set(page.history.map(\.id))
                         let older = self.loadedOlderHistory ? self.jobs.filter { !recentIDs.contains($0.id) } : []
-                        self.jobs = page.history + older
-                        self.historyTotal = page.total
-                        if !self.loadedOlderHistory { self.historyCursor = page.nextCursor }
+                        let nextJobs = page.history + older
+                        if self.jobs != nextJobs {
+                            self.jobs = nextJobs
+                        }
+                        if self.historyTotal != page.total {
+                            self.historyTotal = page.total
+                        }
+                        if !self.loadedOlderHistory && self.historyCursor != page.nextCursor {
+                            self.historyCursor = page.nextCursor
+                        }
                     }
                     if !self.preferencesLoaded {
                         self.loadPreferences()
                     }
-                } else {
+                } else if self.status != nil {
                     self.status = nil
                 }
-                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                let intervalNs: UInt64 = hasVisibleWindow ? 2_000_000_000 : 5_000_000_000
+                try? await Task.sleep(nanoseconds: intervalNs)
             }
         }
     }

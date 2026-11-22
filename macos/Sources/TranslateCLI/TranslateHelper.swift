@@ -19,20 +19,36 @@ struct HelperOutput: Encodable {
 
 @main
 struct TranslateHelper {
+    private static let encoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        return encoder
+    }()
+
     static func main() async {
+        signal(SIGPIPE, SIG_IGN)
         let output = await run()
         emit(output)
     }
 
-    static func emit(_ output: HelperOutput) {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.withoutEscapingSlashes]
+    @discardableResult
+    static func emit(_ output: HelperOutput) -> Bool {
         let data = (try? encoder.encode(output)) ?? Data(#"{"ok":false,"error":"encode_failed"}"#.utf8)
-        FileHandle.standardOutput.write(data + Data([10]))
+        do {
+            try FileHandle.standardOutput.write(contentsOf: data + Data([10]))
+            return true
+        } catch {
+            return false
+        }
     }
 
     static func run() async -> HelperOutput {
-        let data = FileHandle.standardInput.readDataToEndOfFile()
+        let data: Data
+        do {
+            data = try FileHandle.standardInput.readToEnd() ?? Data()
+        } catch {
+            return HelperOutput(ok: false, error: "read_failed")
+        }
         guard let input = try? JSONDecoder().decode(HelperInput.self, from: data) else {
             return HelperOutput(ok: false, error: "invalid_input")
         }
@@ -61,15 +77,24 @@ struct TranslateHelper {
         if input.stream == true {
             for (index, text) in texts.enumerated() {
                 do {
+                    if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        guard emit(HelperOutput(ok: true, status: statusText, translations: [text], index: index)) else {
+                            return HelperOutput(ok: false, status: statusText, error: "broken_pipe")
+                        }
+                        continue
+                    }
                     // One system request at a time; reuse the session rather
                     // than repeatedly launching/loading it for every cue.
                     let response = try await session.translate(text)
                     guard !response.targetText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         return HelperOutput(ok: false, status: statusText, error: "incomplete_response")
                     }
-                    emit(HelperOutput(ok: true, status: statusText, translations: [response.targetText], index: index))
-                    // Keep an idle period even at helper batch boundaries.
-                    try await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard emit(HelperOutput(ok: true, status: statusText, translations: [response.targetText], index: index)) else {
+                        return HelperOutput(ok: false, status: statusText, error: "broken_pipe")
+                    }
+                    if index + 1 < texts.count {
+                        try await Task.sleep(nanoseconds: 1_000_000_000)
+                    }
                 } catch {
                     return HelperOutput(ok: false, status: statusText, error: describeError(error))
                 }
@@ -85,17 +110,25 @@ struct TranslateHelper {
         while index < texts.count {
             let end = min(index + chunkSize, texts.count)
             let chunk = Array(texts[index..<end])
-            let requests = chunk.enumerated().map { offset, text in
-                TranslationSession.Request(sourceText: text, clientIdentifier: String(offset))
+            let requests = chunk.enumerated().compactMap { offset, text -> TranslationSession.Request? in
+                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return TranslationSession.Request(sourceText: text, clientIdentifier: String(offset))
             }
             do {
-                let responses = try await session.translations(from: requests)
                 var byIndex: [Int: String] = [:]
-                for response in responses {
-                    guard let id = response.clientIdentifier, let position = Int(id) else { continue }
-                    byIndex[position] = response.targetText
+                if !requests.isEmpty {
+                    let responses = try await session.translations(from: requests)
+                    for response in responses {
+                        guard let id = response.clientIdentifier, let position = Int(id) else { continue }
+                        byIndex[position] = response.targetText
+                    }
                 }
                 for offset in 0..<chunk.count {
+                    let original = chunk[offset]
+                    if original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        translated.append(original)
+                        continue
+                    }
                     guard let text = byIndex[offset], !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                         return HelperOutput(ok: false, status: statusText, error: "incomplete_response")
                     }

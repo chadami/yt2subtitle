@@ -51,7 +51,7 @@ async function localFetch(apiBase, path, options = {}) {
   if (!token) throw new Error("无法连接 VidLingo，请打开本机应用后重试。");
   const request = (value) => safeFetch(`${apiBase}${path}`, {
     ...options,
-    signal: AbortSignal.timeout(10000),
+    signal: options.signal || AbortSignal.timeout(10000),
     headers: { ...options.headers, Authorization: `Bearer ${value}` }
   });
   let response = await request(token);
@@ -68,8 +68,9 @@ async function localFetch(apiBase, path, options = {}) {
 async function getLocalStatus() {
   const { settings = {} } = await chrome.storage.local.get(["settings"]);
   const response = await localFetch(normalizeApiBase(settings.apiBase), "/api/local/status");
-  if (!response.ok) throw new Error("无法读取本机应用状态。");
-  return { ok: true, ...await response.json() };
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(data.error || "无法读取本机应用状态。");
+  return { ok: true, ...data };
 }
 
 async function syncLocalPreferences() {
@@ -79,11 +80,13 @@ async function syncLocalPreferences() {
   try {
     const response = await localFetch(apiBase, "/api/local/preferences");
     if (!response.ok) return { ok: false };
-    const prefs = await response.json();
+    const prefs = await response.json().catch(() => ({}));
+    // Re-read settings after network I/O so user changes made in the meantime are not overwritten.
+    const { settings: latestSettings = {} } = await chrome.storage.local.get(["settings"]);
     const next = {
-      ...settings,
-      apiBase,
-      targetLang: prefs.targetLang || settings.targetLang || "zh-Hans"
+      ...latestSettings,
+      apiBase: normalizeApiBase(latestSettings.apiBase || apiBase),
+      targetLang: prefs.targetLang || latestSettings.targetLang || "zh-Hans"
     };
     await chrome.storage.local.set({ settings: next });
     return { ok: true, settings: next };
@@ -94,8 +97,7 @@ async function syncLocalPreferences() {
 
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name !== "check-subtitle-jobs") return;
-  await sendHeartbeat();
-  await checkSubtitleJobs();
+  await Promise.allSettled([sendHeartbeat(), checkSubtitleJobs()]);
 });
 
 // Lets the Mac app show whether the extension is running right now. It fails
@@ -159,8 +161,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (["OPEN_PLAYBACK_PREVIEW", "UPDATE_PLAYBACK_PREVIEW", "CLOSE_PLAYBACK_PREVIEW"].includes(message?.type)) {
     const endpoint = {OPEN_PLAYBACK_PREVIEW:"open",UPDATE_PLAYBACK_PREVIEW:"update",CLOSE_PLAYBACK_PREVIEW:"close"}[message.type];
-    const payload = {...message.payload};
-    if(endpoint === "open") payload.clientId = `tab-${sender.tab?.id ?? "extension"}`;
+    const source = message.payload || {};
+    const payload = endpoint === "open"
+      ? {
+          clientId: `tab-${sender.tab?.id ?? "extension"}`,
+          video: source.video,
+          sourceLang: source.sourceLang,
+          targetLang: source.targetLang,
+          captionType: source.captionType,
+          rawCues: source.rawCues,
+          position: source.position,
+          paused: source.paused
+        }
+      : endpoint === "update"
+        ? {
+            sessionId: source.sessionId,
+            sequence: source.sequence,
+            position: source.position,
+            paused: source.paused,
+            seeking: source.seeking
+          }
+        : { sessionId: source.sessionId };
     playbackRequest(endpoint, payload).then(sendResponse,
       error=>sendResponse({ok:false,error:error.message||String(error)}));
     return true;
@@ -186,7 +207,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message?.type === "ENSURE_SESSION") {
     ensureSessionToken().then(
-      (token) => sendResponse({ ok: Boolean(token), sessionToken: token || "" }),
+      (token) => sendResponse({ ok: Boolean(token) }),
       (error) => sendResponse({ ok: false, error: error.message || String(error) })
     );
     return true;
@@ -204,13 +225,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 async function retrySubtitleJob(payload) {
   const { settings = {} } = await chrome.storage.local.get(["settings"]);
   const response = await localFetch(normalizeApiBase(settings.apiBase), `/api/jobs/${encodeURIComponent(payload.jobId)}/retry`, { method: "POST" });
-  const data = await response.json();
+  const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || `Retry failed: ${response.status}`);
   const { pendingJobs = [] } = await chrome.storage.local.get(["pendingJobs"]);
   if (!pendingJobs.some(job => job.jobId === payload.jobId)) {
     await chrome.storage.local.set({ pendingJobs: [...pendingJobs, { jobId: payload.jobId, videoId: payload.videoId, title: payload.title || "", createdAt: Date.now() }] });
   }
-  ensureJobAlarm();
+  await ensureJobAlarm();
   return { ok: true, ...data };
 }
 
@@ -237,13 +258,13 @@ async function createSubtitleJob(payload) {
   if (payload.forceRegenerate === true) {
     await removeCachedSubtitlesForVideo(
       payload.videoId,
-      payload.targetLang || "zh-Hans",
-      "user"
+      payload.targetLang || "zh-Hans"
     );
   }
 
+  const { pendingJobs: latestPendingJobs = [] } = await chrome.storage.local.get(["pendingJobs"]);
   const nextPendingJobs = [
-    ...(payload.pendingJobs || []).filter((job) => job.jobId !== data.jobId),
+    ...latestPendingJobs.filter((job) => job.jobId !== data.jobId),
     {
       jobId: data.jobId,
       videoId: payload.videoId,
@@ -357,6 +378,8 @@ async function getPartialSubtitles(jobId) {
   return { ok: true, ...data };
 }
 
+const PENDING_JOB_TTL_MS = 24 * 60 * 60 * 1000;
+
 async function checkSubtitleJobs() {
   const { pendingJobs = [], settings = {} } = await chrome.storage.local.get([
     "pendingJobs",
@@ -364,26 +387,41 @@ async function checkSubtitleJobs() {
   ]);
   if (!pendingJobs.length) return;
   const apiBase = normalizeApiBase(settings.apiBase);
+  const now = Date.now();
+  const resolvedJobIds = new Set();
 
-  const stillPending = [];
   for (const job of pendingJobs) {
+    if (job.createdAt && now - Number(job.createdAt) > PENDING_JOB_TTL_MS) {
+      resolvedJobIds.add(job.jobId);
+      continue;
+    }
     try {
       const response = await localFetch(apiBase, `/api/jobs/${encodeURIComponent(job.jobId)}`);
+      if (response.status === 404 || response.status === 410) {
+        resolvedJobIds.add(job.jobId);
+        continue;
+      }
       if (!response.ok) throw new Error(`Job status failed: ${response.status}`);
-      const status = await response.json();
+      const status = await response.json().catch(() => ({}));
       if (status.status === "completed" || (status.status === "failed" && status.machineTranslation?.state === "completed")) {
+        resolvedJobIds.add(job.jobId);
         await notifySubtitleReady(job).catch(() => {});
       } else if (status.status === "failed" && !["running", "waiting"].includes(status.machineTranslation?.state)) {
+        resolvedJobIds.add(job.jobId);
         await notifySubtitleFailed(job, status.error).catch(() => {});
-      } else if (status.status !== "cancelled") {
-        stillPending.push(job);
+      } else if (status.status === "cancelled") {
+        resolvedJobIds.add(job.jobId);
       }
     } catch {
-      stillPending.push(job);
+      // Keep job pending when offline or transient failure occurs.
     }
   }
-  await chrome.storage.local.set({ pendingJobs: stillPending });
-  if (stillPending.length) ensureJobAlarm();
+  const { pendingJobs: latestPending = [] } = await chrome.storage.local.get(["pendingJobs"]);
+  const stillPending = latestPending.filter((job) => !resolvedJobIds.has(job.jobId));
+  if (resolvedJobIds.size > 0) {
+    await chrome.storage.local.set({ pendingJobs: stillPending });
+  }
+  if (stillPending.length) await ensureJobAlarm();
 }
 
 async function notifySubtitleReady(job) {
@@ -410,6 +448,11 @@ async function safeFetch(url, options) {
   try {
     return await fetch(url, options);
   } catch (error) {
+    if (error?.name === "TimeoutError") {
+      throw new Error(isLocalApiBase(url)
+        ? "连接 VidLingo 本机应用超时，请稍后重试。"
+        : "连接翻译服务超时，请稍后重试。");
+    }
     throw new Error(isLocalApiBase(url)
       ? "无法连接 VidLingo，请打开本机应用并在插件设置中重新连接。"
       : "无法连接翻译服务，请稍后重试。");
@@ -417,24 +460,23 @@ async function safeFetch(url, options) {
 }
 
 chrome.runtime.onInstalled.addListener(() => {
-  ensureJobAlarm();
+  void ensureJobAlarm();
   ensureSessionToken(undefined, true).then(sendHeartbeat).catch(() => {});
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  ensureJobAlarm();
+  void ensureJobAlarm();
   ensureSessionToken(undefined, true).then(sendHeartbeat).catch(() => {});
 });
 
-function ensureJobAlarm() {
-  chrome.alarms.create("check-subtitle-jobs", { periodInMinutes: 1 });
+async function ensureJobAlarm() {
+  const existing = await chrome.alarms.get("check-subtitle-jobs");
+  if (!existing) chrome.alarms.create("check-subtitle-jobs", { periodInMinutes: 1 });
 }
 
 // Chrome does not guarantee alarms persist, and heartbeats stop without one. Only
 // create it when missing: recreating restarts the period, and this runs on every wake.
-chrome.alarms.get("check-subtitle-jobs").then((alarm) => {
-  if (!alarm) ensureJobAlarm();
-});
+void ensureJobAlarm();
 
 function normalizeApiBase(value) {
   return isLocalApiBase(value) ? String(value).replace(/\/$/, "") : DEFAULT_API_BASE;

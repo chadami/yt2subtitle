@@ -40,8 +40,12 @@ class Mutex {
 
 const mutex = new Mutex();
 let localEnginePromise: Promise<LocalEngine> | null = null;
+let databaseClosed = false;
 
 async function getLocalEngine(): Promise<LocalEngine> {
+  if (databaseClosed) {
+    throw new Error("Database is closed");
+  }
   if (!localEnginePromise) {
     localEnginePromise = (async () => {
       const { PGlite } = await import("@electric-sql/pglite");
@@ -53,7 +57,10 @@ async function getLocalEngine(): Promise<LocalEngine> {
       }) as unknown as LocalEngine & { waitReady?: Promise<void> };
       await engine.waitReady;
       return engine;
-    })();
+    })().catch((error) => {
+      localEnginePromise = null;
+      throw error;
+    });
   }
   return localEnginePromise;
 }
@@ -75,7 +82,18 @@ export async function query<T = Record<string, unknown>>(text: string, values: u
 export const db = {
   async connect(): Promise<DbClient> {
     const release = await mutex.acquire();
-    return { query: <T>(text: string, values: unknown[] = []) => localQuery<T>(text, values), release };
+    let released = false;
+    return {
+      query: <T>(text: string, values: unknown[] = []) => {
+        if (released) return Promise.reject(new Error("Database client already released"));
+        return localQuery<T>(text, values);
+      },
+      release: () => {
+        if (released) return;
+        released = true;
+        release();
+      }
+    };
   }
 };
 
@@ -85,5 +103,19 @@ export async function execScript(sql: string): Promise<void> {
 }
 
 export async function closeDatabase(): Promise<void> {
-  if (localEnginePromise) await (await localEnginePromise).close();
+  const release = await mutex.acquire();
+  try {
+    databaseClosed = true;
+    const pendingEngine = localEnginePromise;
+    localEnginePromise = null;
+    if (pendingEngine) {
+      try {
+        await (await pendingEngine).close();
+      } catch {
+        // Ignore initialization/close errors during shutdown.
+      }
+    }
+  } finally {
+    release();
+  }
 }

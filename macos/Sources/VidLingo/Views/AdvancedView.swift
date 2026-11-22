@@ -84,20 +84,7 @@ struct AdvancedView: View {
                 }
 
                 SectionCard(title: "运行日志", subtitle: "最近 800 行，包含插件请求与翻译任务进度") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack {
-                            Text("\(model.server.logs.count) 行")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            Button("清空") {
-                                model.server.clearLogs()
-                            }
-                            .controlSize(.small)
-                        }
-                        LogConsole(lines: model.server.logs)
-                            .frame(height: 300)
-                    }
+                    LogConsoleSection(logStore: model.server.logStore)
                 }
             }
             .padding(24)
@@ -105,26 +92,47 @@ struct AdvancedView: View {
     }
 }
 
+struct LogConsoleSection: View {
+    @ObservedObject var logStore: LogStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("\(logStore.entries.count) 行")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("清空") {
+                    logStore.clear()
+                }
+                .controlSize(.small)
+            }
+            LogConsole(entries: logStore.entries)
+                .frame(height: 300)
+        }
+    }
+}
+
 struct LogConsole: View {
-    let lines: [String]
+    let entries: [LogEntry]
 
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 1) {
-                    if lines.isEmpty {
+                    if entries.isEmpty {
                         Text("暂无日志")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundStyle(.tertiary)
                             .padding(8)
                     }
-                    ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
-                        Text(line)
+                    ForEach(entries) { entry in
+                        Text(entry.text)
                             .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(color(for: line))
+                            .foregroundStyle(color(for: entry.text))
                             .textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .id(index)
+                            .id(entry.id)
                     }
                 }
                 .padding(10)
@@ -137,10 +145,10 @@ struct LogConsole: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .stroke(Theme.border, lineWidth: 1)
             )
-            .onChange(of: lines.count) { count in
-                guard count > 0 else { return }
+            .onChange(of: entries.last?.id) { lastID in
+                guard let lastID else { return }
                 withAnimation(.linear(duration: 0.1)) {
-                    proxy.scrollTo(count - 1, anchor: .bottom)
+                    proxy.scrollTo(lastID, anchor: .bottom)
                 }
             }
         }

@@ -42,27 +42,53 @@ export async function ensureJobMachineTranslation(jobId: string) {
       const aiChunks = chunkCues(cleanCues);
       const firstFailedChunk = aiChunks.findIndex(chunk=>chunk.some(cue=>!coveredAI.has(cue.index)));
       const fallbackCues = cleanCues.filter(cue=>!coveredAI.has(cue.index));
+      const batches = cueBatches(fallbackCues);
       const cachedBatches = await restoreMachineTranslationCache(jobId,provider,fallbackCues,signal);
       await query("update translation_jobs set machine_translation_start_chunk=$2 where id=$1 and status='failed'",[jobId,firstFailedChunk]);
-      await translateMachineCues({
-        signal,
-        cues: fallbackCues,
-        sourceLanguage: record.source_lang, targetLanguage: record.target_lang,
-        completedBatchIndexes: new Set([...cachedBatches].filter(([index,cues])=>cues.length===cueBatches(fallbackCues)[index]?.length).map(([index])=>index)),
-        completedBatchCues: cachedBatches,
-        shouldContinue: async () => {
-          const job = await query<{ status: string }>('select status from translation_jobs where id = $1', [jobId]);
-          return fallbackStatuses.includes(job.rows[0]?.status);
-        },
-        onBatch: async ({ batchIndex, cues }) => {
-          signal.throwIfAborted();
-          await query(`insert into translation_job_machine_chunks (job_id, chunk_index, provider, cues_json)
-            values ($1, $2, $3, $4) on conflict (job_id, chunk_index)
-            do update set provider = excluded.provider, cues_json = excluded.cues_json, updated_at = now()`,
-          [jobId, batchIndex, provider, JSON.stringify(cues)]);
-          await query("update translation_jobs set machine_translation_retry_at = now() + interval '3 minutes' where id = $1 and status = 'failed'", [jobId]);
+      let dirtyBatch: { batchIndex: number; cues: TranslatedCue[] } | null = null;
+      let cuesSinceFlush = 0;
+      let lastFlushAt = 0;
+      const flushBatch = async (force = false) => {
+        if (!dirtyBatch) return;
+        const batch = dirtyBatch;
+        if (!force && cuesSinceFlush < 5 && Date.now() - lastFlushAt < 400) return;
+        dirtyBatch = null;
+        cuesSinceFlush = 0;
+        lastFlushAt = Date.now();
+        await query(`insert into translation_job_machine_chunks (job_id, chunk_index, provider, cues_json)
+          values ($1, $2, $3, $4) on conflict (job_id, chunk_index)
+          do update set provider = excluded.provider, cues_json = excluded.cues_json, updated_at = now()`,
+        [jobId, batch.batchIndex, provider, JSON.stringify(batch.cues)]);
+        await query("update translation_jobs set machine_translation_retry_at = now() + interval '3 minutes' where id = $1 and status = 'failed'", [jobId]);
+      };
+      try {
+        await translateMachineCues({
+          signal,
+          cues: fallbackCues,
+          sourceLanguage: record.source_lang, targetLanguage: record.target_lang,
+          completedBatchIndexes: new Set([...cachedBatches].filter(([index,cues])=>cues.length===batches[index]?.length).map(([index])=>index)),
+          completedBatchCues: cachedBatches,
+          shouldContinue: async () => {
+            const job = await query<{ status: string }>('select status from translation_jobs where id = $1', [jobId]);
+            return fallbackStatuses.includes(job.rows[0]?.status);
+          },
+          onBatch: async ({ batchIndex, cues }) => {
+            signal.throwIfAborted();
+            if (dirtyBatch && dirtyBatch.batchIndex !== batchIndex) await flushBatch(true);
+            const isFirst = lastFlushAt === 0;
+            const isComplete = cues.length >= (batches[batchIndex]?.length || 0);
+            dirtyBatch = { batchIndex, cues };
+            cuesSinceFlush += 1;
+            await flushBatch(isFirst || isComplete);
+          }
+        });
+        await flushBatch(true);
+      } catch (error) {
+        if (!signal.aborted) {
+          await flushBatch(true).catch(() => {});
         }
-      });
+        throw error;
+      }
       signal.throwIfAborted();
       await query(`update translation_jobs set machine_translation_state = 'completed',
         machine_translation_error = null, machine_translation_code = null, machine_translation_retry_at = null where id = $1 and status = 'failed'`, [jobId]);

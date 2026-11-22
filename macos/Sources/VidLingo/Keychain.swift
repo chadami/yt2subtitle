@@ -1,7 +1,6 @@
 import Foundation
 import Security
 
-@MainActor
 enum Keychain {
     private static let service = "com.vidlingo.desktop"
 
@@ -21,16 +20,19 @@ enum Keychain {
         return String(data: data, encoding: .utf8)
     }
 
-    static func write(_ value: String, account: String) throws {
+    static func write(_ value: String, account: String, thisDeviceOnly: Bool = false) throws {
         let data = Data(value.utf8)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
+        let accessibility = thisDeviceOnly
+            ? kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            : kSecAttrAccessibleAfterFirstUnlock
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock
+            kSecAttrAccessible as String: accessibility
         ]
 
         let updateStatus = SecItemUpdate(query as CFDictionary, attributes as CFDictionary)
@@ -60,7 +62,7 @@ enum Keychain {
         let status = SecRandomCopyBytes(kSecRandomDefault, buffer.count, &buffer)
         guard status == errSecSuccess else { throw KeychainError(status: status) }
         let value = Data(buffer).base64EncodedString()
-        try write(value, account: account)
+        try write(value, account: account, thisDeviceOnly: true)
         return value
     }
 }

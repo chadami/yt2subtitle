@@ -1,6 +1,7 @@
 import cors from "cors";
 import express from "express";
 import type { Server } from "node:http";
+import { ZodError } from "zod";
 import { env } from "./env.js";
 import { closeDatabase } from "./db.js";
 import { initDatabase } from "./migrate.js";
@@ -39,9 +40,19 @@ app.use("/api/subtitles", subtitlesRouter);
 app.use("/api/local", localRouter);
 
 app.use((error: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  if (error instanceof ZodError) {
+    const detail = error.issues.map((issue) => `${issue.path.join(".") || "body"}: ${issue.message}`).join("; ");
+    console.warn(`Invalid request payload: ${detail}`);
+    return res.status(400).json({ error: detail || "Invalid request payload", code: "INVALID_INPUT" });
+  }
+  const pgCode = typeof error === "object" && error !== null && "code" in error
+    ? String((error as { code?: unknown }).code || "")
+    : "";
   const status = typeof error === "object" && error !== null && "status" in error
     ? Number((error as { status?: unknown }).status)
-    : 500;
+    : pgCode === "22P02"
+      ? 400
+      : 500;
   const responseStatus = Number.isInteger(status) && status >= 400 && status < 600 ? status : 500;
   if (responseStatus >= 500) {
     console.error(error);
@@ -49,10 +60,8 @@ app.use((error: unknown, _req: express.Request, res: express.Response, _next: ex
     console.warn(error instanceof Error ? error.message : error);
   }
   res.status(responseStatus).json({
-    error: error instanceof Error ? error.message : "Internal server error",
-    ...(typeof error === "object" && error !== null && "code" in error
-      ? { code: String((error as { code?: unknown }).code || "") }
-      : {})
+    error: pgCode === "22P02" ? "Invalid identifier format" : (error instanceof Error ? error.message : "Internal server error"),
+    ...(pgCode ? { code: pgCode } : {})
   });
 });
 

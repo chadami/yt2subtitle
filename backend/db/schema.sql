@@ -134,9 +134,13 @@ alter table translation_jobs add column if not exists machine_translation_provid
 alter table translation_jobs add column if not exists machine_translation_start_chunk integer;
 
 create index if not exists translation_jobs_video_lang_idx on translation_jobs(video_id, source_lang, target_lang, status);
+create index if not exists translation_jobs_user_history_idx on translation_jobs(user_id, created_at desc, id desc);
+create index if not exists translation_jobs_user_generation_idx on translation_jobs(user_id, generation_key);
+create index if not exists translation_jobs_status_idx on translation_jobs(status);
 create index if not exists translated_subtitles_video_lang_idx on translated_subtitles(video_id, source_lang, target_lang);
-create index if not exists translation_job_chunks_job_idx on translation_job_chunks(job_id, chunk_index);
-create index if not exists translation_job_machine_chunks_job_idx on translation_job_machine_chunks(job_id, chunk_index);
+create index if not exists translated_subtitles_job_id_idx on translated_subtitles(job_id);
+drop index if exists translation_job_chunks_job_idx;
+drop index if exists translation_job_machine_chunks_job_idx;
 alter table translation_job_machine_chunks alter column provider set default 'google';
 create index if not exists translated_subtitles_identity_idx
   on translated_subtitles(caption_source_id, target_lang, style_id, publication_status);

@@ -18,11 +18,28 @@ aiRouter.get("/settings", (_req, res) => {
     model: env.LOCAL_AI_MODEL, managedBy: "desktop-app" });
 });
 
+function validateBaseUrl(raw?: string): string | undefined {
+  const trimmed = raw?.trim().replace(/\/+$/, "");
+  if (!trimmed) return undefined;
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw Object.assign(new Error("Base URL 格式不正确"), { status: 400 });
+  }
+  if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.host) {
+    throw Object.assign(new Error("Base URL 需要以 http:// 或 https:// 开头"), { status: 400 });
+  }
+  if (parsed.username || parsed.password) {
+    throw Object.assign(new Error("Base URL 不能包含账号或密码"), { status: 400 });
+  }
+  return trimmed;
+}
+
 aiRouter.post("/models", async (req, res, next) => {
   try {
     const input = z.object({ provider: z.enum(aiProviders), apiKey: z.string().min(8), baseUrl: z.string().optional() }).parse(req.body);
-    const baseUrl = input.baseUrl?.trim().replace(/\/+$/, "") || undefined;
-    if (baseUrl && !/^https?:\/\//i.test(baseUrl)) return res.status(400).json({ error: "Base URL 需要以 http:// 或 https:// 开头" });
+    const baseUrl = validateBaseUrl(input.baseUrl);
     res.json({ models: await fetchProviderModels(input.provider, input.apiKey.trim(), baseUrl) });
   } catch (error) { next(error); }
 });

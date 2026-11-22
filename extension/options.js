@@ -68,7 +68,10 @@ function normalizeBase(value) {
 function isLocalBase(value) {
   try {
     const url = new URL(normalizeBase(value));
-    return ["127.0.0.1", "localhost", "::1", "[::1]"].includes(url.hostname);
+    return url.protocol === "http:"
+      && !url.username
+      && !url.password
+      && ["127.0.0.1", "localhost"].includes(url.hostname);
   } catch {
     return false;
   }
@@ -113,7 +116,7 @@ async function probe(base) {
 async function connectTo(base) {
   const response = await fetch(`${base}/api/local/session`, { headers: { "X-VidLingo-Client": "extension" }, signal: AbortSignal.timeout(4000) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const session = await response.json();
+  const session = await response.json().catch(() => ({}));
   if (!session?.token) throw new Error("missing token");
 
   const { settings = {} } = await chrome.storage.local.get(["settings"]);
@@ -161,7 +164,7 @@ nodes.reconnect.addEventListener("click", autoConnect);
 
 nodes.saveBase.addEventListener("click", async () => {
   const base = normalizeBase(nodes.apiBase.value);
-  if (!/^https?:\/\//i.test(base) || !isLocalBase(base)) {
+  if (!isLocalBase(base)) {
     nodes.message.textContent = t("badAddress");
     return;
   }

@@ -7,6 +7,15 @@ import { normalizeTranslatedText, type CleanCue, type TranslatedCue } from "./su
 const MAX_BATCH_CUES = 50;
 const MAX_BATCH_CHARACTERS = 4_500;
 const HELPER_TIMEOUT_MS = 120_000;
+const HELPER_SIGKILL_GRACE_MS = 3_000;
+
+function helperEnv(): NodeJS.ProcessEnv {
+  const sanitized = { ...process.env };
+  delete sanitized.LOCAL_TOKEN;
+  delete sanitized.LOCAL_AI_API_KEY;
+  delete sanitized.GOOGLE_CLOUD_TRANSLATION_API_KEY;
+  return sanitized;
+}
 
 export type MachineTranslationProvider = "google" | "macos" | "off";
 
@@ -111,18 +120,29 @@ async function runTranslateHelper(payload: string, onRecord: (record: HelperReco
     const helper = env.LOCAL_TRANSLATE_HELPER.trim();
     if (!helper) throw new MachineTranslationError("macos_helper_missing", "本机翻译组件缺失");
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(helper, [], { stdio: ["pipe", "pipe", "pipe"] });
+      const child = spawn(helper, [], { stdio: ["pipe", "pipe", "pipe"], env: helperEnv() });
       const decoder = new StringDecoder("utf8");
       let buffer = "", stderr = "";
       let records = Promise.resolve();
       let failure: unknown;
       let timer: ReturnType<typeof setTimeout>;
-      const abort = () => { child.kill(); };
+      let killTimer: ReturnType<typeof setTimeout> | undefined;
+      const killChild = () => {
+        if (child.exitCode !== null || child.killed) return;
+        child.kill("SIGTERM");
+        if (!killTimer) {
+          killTimer = setTimeout(() => {
+            if (child.exitCode === null) child.kill("SIGKILL");
+          }, HELPER_SIGKILL_GRACE_MS);
+          killTimer.unref();
+        }
+      };
+      const abort = () => { killChild(); };
       const resetTimer = () => {
         clearTimeout(timer);
         timer = setTimeout(() => {
           failure = new MachineTranslationError("macos_timeout", "系统翻译超时", 504);
-          child.kill();
+          killChild();
         }, HELPER_TIMEOUT_MS);
       };
       const acceptLine = (line: string) => {
@@ -134,7 +154,7 @@ async function runTranslateHelper(payload: string, onRecord: (record: HelperReco
           try { record = JSON.parse(line); }
           catch { throw new MachineTranslationError("macos_bad_output", "系统翻译返回了无法解析的结果", 502); }
           await onRecord(record);
-        }).catch(error => { failure = error; child.kill(); });
+        }).catch(error => { failure = error; killChild(); });
       };
       resetTimer();
       signal?.addEventListener("abort", abort, {once:true});
@@ -151,6 +171,7 @@ async function runTranslateHelper(payload: string, onRecord: (record: HelperReco
       child.on("error", error => { failure = new MachineTranslationError("macos_helper_failed", error.message); });
       child.on("close", async code => {
         clearTimeout(timer);
+        if (killTimer) clearTimeout(killTimer);
         signal?.removeEventListener("abort", abort);
         buffer += decoder.end();
         acceptLine(buffer);
@@ -193,10 +214,14 @@ async function translateWithMacOS(input: TranslateMachineCuesInput) {
       }
       const cue = remaining[received++];
       if (!cue) throw new MachineTranslationError("macos_bad_output", "系统翻译返回了多余的字幕", 502);
-      translated.push({ start:cue.start, end:cue.end,
+      const nextCue: TranslatedCue = { start:cue.start, end:cue.end,
         text:normalizeTranslatedText(record.translations[0], input.targetLanguage) || cue.text,
-        sourceText:cue.text, sourceIndexes:[cue.index] });
-      translated.sort((a,b) => a.start-b.start || a.end-b.end);
+        sourceText:cue.text, sourceIndexes:[cue.index] };
+      const last = translated[translated.length - 1];
+      translated.push(nextCue);
+      if (last && (nextCue.start < last.start || (nextCue.start === last.start && nextCue.end < last.end))) {
+        translated.sort((a,b) => a.start-b.start || a.end-b.end);
+      }
       await input.onBatch({batchIndex, cues:[...translated]});
     }, input.signal);
     if (received !== remaining.length) throw new MachineTranslationError("macos_bad_output", "系统翻译未返回全部字幕", 502);

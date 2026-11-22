@@ -3,20 +3,15 @@ import { Router } from "express";
 import { z } from "zod";
 import { requireUserId } from "../auth.js";
 import { query } from "../db.js";
-import { hashRawCues, DEFAULT_STYLE_ID } from "../subtitleLibrary.js";
+import { DEFAULT_STYLE_ID } from "../subtitleLibrary.js";
 import { finalizeTranslatedCues, toVtt, type TranslatedCue } from "../subtitles.js";
 import { isChineseTarget } from "../chineseSubtitles.js";
+import { parseJsonValue, rawCuesSchema, upsertVideoAndCaptionSource, videoInputSchema } from "./shared.js";
 
 export const subtitlesRouter = Router();
 
-const rawCueSchema = z.object({
-  start: z.number(),
-  end: z.number(),
-  text: z.string()
-});
-
 async function subtitleResponse(row: Record<string, unknown>) {
-  const savedCues = (typeof row.cues === "string" ? JSON.parse(row.cues) : row.cues) as TranslatedCue[];
+  const savedCues = parseJsonValue(row.cues as TranslatedCue[] | string);
   // Apply the display policy to existing local subtitles without regenerating translations.
   const chinese = isChineseTarget(String(row.targetLang || ""));
   let formattingCues = savedCues;
@@ -25,7 +20,7 @@ async function subtitleResponse(row: Record<string, unknown>) {
     // Reflow from the original AI batches only when they reproduce all saved text.
     const chunks = await query<{ cues: TranslatedCue[] | string }>(
       'select cues_json as cues from translation_job_chunks where job_id=$1 order by chunk_index', [row.jobId]);
-    const originals = chunks.rows.flatMap(chunk => typeof chunk.cues === "string" ? JSON.parse(chunk.cues) : chunk.cues);
+    const originals = chunks.rows.flatMap(chunk => parseJsonValue(chunk.cues));
     const content = (items: TranslatedCue[]) => items.map(cue => cue.text.replace(/\s/gu, "")).join("");
     if (originals.length && content(originals) === content(savedCues)) formattingCues = originals;
   }
@@ -49,37 +44,20 @@ subtitlesRouter.post("/resolve", async (req, res, next) => {
   try {
     const userId = await requireUserId(req.headers.authorization);
     const input = z.object({
-      video: z.object({
-        videoId: z.string().min(6),
-        url: z.string().url(),
-        title: z.string().default(""),
-        channel: z.string().default(""),
-        description: z.string().default("")
-      }),
+      video: videoInputSchema,
       sourceLang: z.string().default("en"),
       targetLang: z.string().default("zh-Hans"),
       captionType: z.enum(["manual", "auto"]).default("manual"),
       styleId: z.string().default(DEFAULT_STYLE_ID),
-      rawCues: z.array(rawCueSchema).min(1)
+      rawCues: rawCuesSchema
     }).parse(req.body);
 
-    await query(
-      `insert into videos (video_id, url, title, channel, description)
-       values ($1, $2, $3, $4, $5)
-       on conflict (video_id) do update set title = excluded.title, channel = excluded.channel,
-       description = excluded.description, updated_at = now()`,
-      [input.video.videoId, input.video.url, input.video.title, input.video.channel, input.video.description]
-    );
-    const cueHash = hashRawCues(input.rawCues);
-    const caption = await query<{ id: string }>(
-      `insert into caption_sources (video_id, source_lang, caption_type, cue_hash, raw_cues_json)
-       values ($1, $2, $3, $4, $5)
-       on conflict (video_id, source_lang, caption_type, cue_hash)
-       where cue_hash is not null
-       do update set raw_cues_json = excluded.raw_cues_json returning id`,
-      [input.video.videoId, input.sourceLang, input.captionType, cueHash, JSON.stringify(input.rawCues)]
-    );
-    const captionSourceId = caption.rows[0].id;
+    const { captionSourceId, cueHash } = await upsertVideoAndCaptionSource({
+      video: input.video,
+      sourceLang: input.sourceLang,
+      captionType: input.captionType,
+      rawCues: input.rawCues
+    });
     const privateResult = await query(
       `select id as "subtitleId", video_id as "videoId", source_lang as "sourceLang",
        target_lang as "targetLang", style_id as "styleId", strategy_id as "strategyId",
@@ -124,18 +102,37 @@ subtitlesRouter.get("/by-video/:videoId", async (req, res, next) => {
   }
 });
 
-subtitlesRouter.post("/playback/open", async(req,res,next)=>{
+subtitlesRouter.post("/playback/open", async (req, res, next) => {
   try {
-    const owner=await requireUserId(req.headers.authorization);
-    const input=z.object({clientId:z.string().min(1).max(120),video:z.object({videoId:z.string().min(6),url:z.string().url(),title:z.string().default(""),channel:z.string().default(""),description:z.string().default("")}),
-      sourceLang:z.string(),targetLang:z.string(),captionType:z.enum(["manual","auto"]),rawCues:z.array(rawCueSchema).min(1),position:z.number().min(0).default(0),paused:z.boolean().default(false)}).parse(req.body);
-    await query(`insert into videos(video_id,url,title,channel,description) values($1,$2,$3,$4,$5)
-      on conflict(video_id) do update set title=excluded.title`,[input.video.videoId,input.video.url,input.video.title,input.video.channel,input.video.description]);
-    const caption=await query<{id:string}>(`insert into caption_sources(video_id,source_lang,caption_type,cue_hash,raw_cues_json) values($1,$2,$3,$4,$5)
-      on conflict(video_id,source_lang,caption_type,cue_hash) where cue_hash is not null do update set raw_cues_json=excluded.raw_cues_json returning id`,
-      [input.video.videoId,input.sourceLang,input.captionType,hashRawCues(input.rawCues),JSON.stringify(input.rawCues)]);
-    res.json(await openPlayback({owner,clientId:input.clientId,captionId:caption.rows[0].id,source:input.sourceLang,target:input.targetLang,raw:input.rawCues,captionType:input.captionType,position:input.position,paused:input.paused}));
-  }catch(error){next(error);}
+    const owner = await requireUserId(req.headers.authorization);
+    const input = z.object({
+      clientId: z.string().min(1).max(120),
+      video: videoInputSchema,
+      sourceLang: z.string(),
+      targetLang: z.string(),
+      captionType: z.enum(["manual", "auto"]),
+      rawCues: rawCuesSchema,
+      position: z.number().finite().min(0).default(0),
+      paused: z.boolean().default(false)
+    }).parse(req.body);
+    const { captionSourceId } = await upsertVideoAndCaptionSource({
+      video: input.video,
+      sourceLang: input.sourceLang,
+      captionType: input.captionType,
+      rawCues: input.rawCues
+    });
+    res.json(await openPlayback({
+      owner,
+      clientId: input.clientId,
+      captionId: captionSourceId,
+      source: input.sourceLang,
+      target: input.targetLang,
+      raw: input.rawCues,
+      captionType: input.captionType,
+      position: input.position,
+      paused: input.paused
+    }));
+  } catch (error) { next(error); }
 });
 subtitlesRouter.post("/playback/update", async(req,res,next)=>{
   try {
