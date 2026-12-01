@@ -110,3 +110,73 @@ test('an invalidated extension context asks for a page refresh instead of a retr
   assert.equal(action.disabled,false);
   assert.match(status.textContent,/请刷新页面/);
 });
+
+test('failed job with active playback fallback stops polling, keeps jobId, and shows clear fallback copy', async () => {
+  for (const [progress, expectedMessage] of [
+    [80, '部分 AI 字幕已加载，其余使用系统翻译（timeout）'],
+    [25, '当前使用系统翻译（timeout）']
+  ]) {
+    let finish;
+    const done = new Promise(resolve => { finish = resolve; });
+    const states = [];
+    let partialStopped = false;
+    const context = vm.createContext({
+      playbackPreview: { videoId: 'v' },
+      currentPanelJobId: '',
+      panelJobPollGeneration: 0,
+      panelJobPollTimer: null,
+      getVideoId: () => 'v',
+      chrome: { runtime: { sendMessage: async () => ({ ok: true, job: { status: 'failed', progress, error: 'timeout' } }) } },
+      updateMachinePreviewFeedback() {},
+      machineTranslationStatus: () => '',
+      pollPartialSubtitles: async () => {},
+      stopPartialSubtitlePolling: () => { partialStopped = true; },
+      setPanelState: (state, message) => { states.push({ state, message }); finish(); },
+      setInterval: () => 1,
+      clearInterval() {}
+    });
+    vm.runInContext(extract('function startPanelJobPolling(', 'function cancelAutoTranslationRetry('), context);
+    vm.runInContext('startPanelJobPolling("job-1", "v")', context);
+    await done;
+    assert.equal(states[0].state, 'fallback');
+    assert.equal(states[0].message, expectedMessage);
+    assert.equal(context.currentPanelJobId, 'job-1');
+    assert.equal(partialStopped, true);
+  }
+});
+
+test('failed partial subtitle poll stops when playback mode is active', async () => {
+  let stopped = false;
+  const context = vm.createContext({
+    getVideoId: () => 'v',
+    partialSubtitleJobId: 'a',
+    chrome: {
+      runtime: {
+        sendMessage: async () => ({
+          ok: true,
+          status: 'failed',
+          aiChunkCount: 0,
+          aiCues: [],
+          machineChunkCount: 0,
+          machineCues: [],
+          machineTranslation: { mode: 'playback', state: 'running' }
+        })
+      },
+      storage: { local: { get: async () => ({ fallbackJobs: [{ jobId: 'a', videoId: 'v' }] }), set: async () => {} } }
+    },
+    updateMachinePreviewFeedback() {},
+    loadedPartialChunkCount: 0,
+    loadedPartialCueCount: 0,
+    loadedMachineChunkCount: 0,
+    loadedMachineCueCount: 0,
+    machinePreviewVideoId: '',
+    machinePreviewCues: [],
+    partialSourceCues: [],
+    PENDING_TRANSLATION_TEXT: '翻译中',
+    renderSubtitles: async () => ({ loaded: true }),
+    stopPartialSubtitlePolling: () => { stopped = true; }
+  });
+  vm.runInContext(extract('async function pollPartialSubtitles(', 'async function resumePendingPartialPolling('), context);
+  await vm.runInContext('pollPartialSubtitles("a", "v")', context);
+  assert.equal(stopped, true);
+});

@@ -1,7 +1,7 @@
 const test=require('node:test');const assert=require('node:assert/strict');const vm=require('node:vm');const fs=require('node:fs');
 const source=fs.readFileSync(`${__dirname}/contentScript.js`,'utf8');
 const code=source.slice(source.indexOf('function mergeSubtitleCues('),source.indexOf('async function renderSubtitles('));
-test('local preview starts immediately while paused; seeking is cancelled then debounced 500ms',async()=>{
+test('local preview starts immediately while paused; seeking is cancelled then debounced 150ms',async()=>{
  const listeners=new Map(),messages=[],timers=[];
  const video={currentTime:0,paused:true,ended:false,seeking:false,addEventListener:(name,fn)=>listeners.set(name,fn),removeEventListener:()=>{}};
  const context=vm.createContext({playbackPreview:null,playbackPreviewEpoch:0,playbackAiCues:[],machinePreviewVideoId:'',machinePreviewCues:[],
@@ -16,7 +16,7 @@ test('local preview starts immediately while paused; seeking is cancelled then d
  video.currentTime=100;video.seeking=true;listeners.get('seeking')();await new Promise(r=>setImmediate(r));
  assert.equal(messages.at(-1).payload.seeking,true);
  video.currentTime=500;video.seeking=false;listeners.get('seeked')();
- assert.equal(timers.at(-1).ms,500);
+ assert.equal(timers.at(-1).ms,150);
  const before=messages.length;context.tick();assert.equal(messages.length,before,'heartbeat must not bypass seek debounce');
  timers.at(-1).fn();await new Promise(r=>setImmediate(r));
  assert.equal(messages.at(-1).payload.position,500);assert.equal(messages.at(-1).payload.seeking,false);

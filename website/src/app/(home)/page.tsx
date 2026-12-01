@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { BrandMark } from "@/components/brand-mark";
 import { SiteFooter } from "@/components/site-footer";
 import { chromeWebStoreUrl, siteName, siteUrl } from "@/lib/site";
@@ -46,6 +47,7 @@ export default function HomePage() {
           <h2>原理很简单。</h2>
           <p>VidLingo 获取 YouTube 自动生成或作者上传的字幕，先在本地清洗一遍，再交给 AI 重新分句，并结合上下文翻译。</p>
           <p>花时间的地方是给 AI 的指令。一开始断句问题很多，我反复调了很久，才到现在的水准。</p>
+          <p><Link className="inline-link" href="/zh/how-it-works">查看完整的 6 步翻译流程 →</Link></p>
         </section>
 
         <figure>

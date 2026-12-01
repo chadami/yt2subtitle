@@ -158,7 +158,7 @@ function createHash(algorithm) {
 }
 var cryptoShim_default = { createHash };
 
-// ../backend/src/chineseSubtitles.ts
+// src/core/chineseSubtitles.ts
 var CHINESE_SUBTITLE_TARGET_LENGTH = 20;
 var CHINESE_SUBTITLE_NATURAL_LENGTH = 24;
 var MIN_ESTIMATED_DURATION = 0.65;
@@ -336,7 +336,7 @@ function segmentChineseCues(cues) {
   });
 }
 
-// ../backend/src/subtitles.ts
+// src/core/subtitles.ts
 var BOUNDARY_PUNCTUATION = ["...", "\u2026\u2026", "\uFF0C", ",", "\u3002", ".", "\uFF01", "!", "\uFF1F", "?", "\uFF1B", ";", "\uFF1A", ":"];
 var MIN_DISPLAY_DURATION = 1.2;
 var MAX_SUBTITLE_CHARACTERS = 42;
@@ -1309,7 +1309,7 @@ function coveredSourceIndexes(cues) {
   return new Set(cues.flatMap((cue) => cue.sourceIndexes || []).map(Number).filter(Number.isFinite));
 }
 
-// ../backend/src/translationStrategies.ts
+// src/core/translationStrategies.ts
 var defaultStrategy = {
   id: "default",
   version: "2026-07-08.1",
@@ -1435,7 +1435,7 @@ function hasJapaneseNumericCoverage(sourceText, translatedText) {
   return numericExpressionCount(translatedText, true) >= sourceCount;
 }
 
-// ../backend/src/ai.ts
+// src/core/ai.ts
 function normalizeBaseUrl(value) {
   const trimmed = (value || "").trim().replace(/\/+$/, "");
   return trimmed;
@@ -1995,7 +1995,7 @@ async function translateChunk(input) {
   return expectedIndexes.map((index) => translatedByIndex.get(index));
 }
 
-// ../backend/src/aiDeadline.ts
+// src/core/aiDeadline.ts
 var AiDeadlineExceeded = class extends Error {
   constructor(stage, timeoutMs) {
     super(`${stage}\u7B49\u5F85\u8D85\u65F6\uFF0C\u5DF2\u505C\u6B62\u672C\u6B21 AI \u8BF7\u6C42`);

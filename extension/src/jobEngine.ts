@@ -1,8 +1,8 @@
 import {
   translateChunk,
   type AiConfig
-} from "../../backend/src/ai.js";
-import { AiDeadlineExceeded, withAiDeadline } from "../../backend/src/aiDeadline.js";
+} from "./core/ai.js";
+import { AiDeadlineExceeded, withAiDeadline } from "./core/aiDeadline.js";
 import {
   chunkCues,
   coveredSourceIndexes,
@@ -12,7 +12,7 @@ import {
   type CleanCue,
   type RawCue,
   type TranslatedCue
-} from "../../backend/src/subtitles.js";
+} from "./core/subtitles.js";
 import { createHash } from "./cryptoShim.js";
 import {
   getDefaultStore,

@@ -1,5 +1,5 @@
-import type { AiProvider } from "../../backend/src/ai.js";
-import type { CleanCue, RawCue, TranslatedCue } from "../../backend/src/subtitles.js";
+import type { AiProvider } from "./core/ai.js";
+import type { CleanCue, RawCue, TranslatedCue } from "./core/subtitles.js";
 
 export type JobStatus = "queued" | "cleaning" | "translating" | "finalizing" | "completed" | "failed" | "cancelled";
 

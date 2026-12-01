@@ -10,6 +10,13 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   return [
     { url: siteUrl, lastModified: new Date("2026-11-06"), changeFrequency: "monthly", priority: 1 },
+    ...locales.map((locale) => ({
+      url: `${siteUrl}/${locale}/how-it-works`,
+      lastModified: new Date("2026-12-01"),
+      changeFrequency: "monthly" as const,
+      priority: 0.8,
+      alternates: { languages: languageAlternates("/how-it-works") },
+    })),
     ...legalRoutes.flatMap(({ path, lastModified }) => locales.map((locale) => ({
       url: `${siteUrl}/${locale}${path}`,
       lastModified: new Date(lastModified),

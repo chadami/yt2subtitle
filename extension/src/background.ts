@@ -1,5 +1,5 @@
-import { fetchProviderModels } from "../../backend/src/ai.js";
-import type { RawCue } from "../../backend/src/subtitles.js";
+import { fetchProviderModels } from "./core/ai.js";
+import type { RawCue } from "./core/subtitles.js";
 import {
   abortJobOperations,
   ensureJobRunning,
