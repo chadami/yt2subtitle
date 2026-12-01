@@ -129,3 +129,16 @@ test('observed caption sessions survive eviction from the resource timing buffer
  ctx.recentCaptionRequestUrls.push(baseUrl+'&pot=retained&fmt=json3');
  assert.equal((await ctx.fetchCaptionCues({baseUrl}))[0].text,'Retained');
 });
+
+test('fetchPlayerResponse converts TimeoutError from fetch and response.text into a clear timeout message', async () => {
+ const timeoutError = () => Object.assign(new Error('signal timed out'), { name: 'TimeoutError' });
+ const fetchTimeoutCtx = context(async () => { throw timeoutError(); });
+ await assert.rejects(fetchTimeoutCtx.fetchPlayerResponse(videoId), /获取 YouTube 字幕信息超时/);
+
+ const bodyTimeoutCtx = context(async () => ({
+  ok: true,
+  status: 200,
+  text: async () => { throw timeoutError(); }
+ }));
+ await assert.rejects(bodyTimeoutCtx.fetchPlayerResponse(videoId), /获取 YouTube 字幕信息超时/);
+});

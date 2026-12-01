@@ -3,143 +3,687 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>VidLingo</title>
+    <title>VidLingo 设置</title>
     <style>
       :root {
         color-scheme: light dark;
-        --ink: #17191f;
-        --muted: #7b8290;
-        --line: rgba(23, 25, 31, 0.09);
-        --card: rgba(255, 255, 255, 0.92);
-        --accent: #2f5cf6;
-        --ok: #1a9d5a;
-        --warn: #c07514;
-        --bg: #f7f8fb;
+        --font-sans: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI",
+          "PingFang SC", "Microsoft YaHei", sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+        --bg: #ffffff;
+        --sidebar-bg: #f7f7f8;
+        --surface: #ffffff;
+        --surface-hover: #f7f7f8;
+        --ink: #16181d;
+        --ink-secondary: #4b505c;
+        --muted: #7c828f;
+        --line: #e7e8ec;
+        --line-strong: #dcdfe6;
+        --accent: #f16d35;
+        --accent-hover: #e25d25;
+        --accent-soft: rgba(241, 109, 53, 0.1);
+        --accent-card: #fff9f6;
+        --accent-ink: #b54516;
+        --ok: #169c57;
+        --danger: #c83e2b;
+        --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
       }
+
       @media (prefers-color-scheme: dark) {
         :root {
+          --bg: #111318;
+          --sidebar-bg: #16181f;
+          --surface: #1b1e26;
+          --surface-hover: #222631;
           --ink: #f2f4f8;
-          --muted: #9aa1ad;
-          --line: rgba(255, 255, 255, 0.12);
-          --card: rgba(28, 30, 36, 0.9);
-          --bg: #121318;
+          --ink-secondary: #b9c0cc;
+          --muted: #8a92a1;
+          --line: rgba(255, 255, 255, 0.09);
+          --line-strong: rgba(255, 255, 255, 0.14);
+          --accent: #ff7a45;
+          --accent-hover: #ff8c5e;
+          --accent-soft: rgba(255, 122, 69, 0.16);
+          --accent-card: rgba(255, 122, 69, 0.08);
+          --accent-ink: #ff9f78;
+          --ok: #34c77b;
+          --danger: #f26452;
+          --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239aa1ad' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
         }
       }
-      * { box-sizing: border-box; }
+
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+
+      [hidden] {
+        display: none !important;
+      }
+
+      html,
       body {
         margin: 0;
+        padding: 0;
         min-height: 100vh;
         background: var(--bg);
         color: var(--ink);
-        font-family: "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI",
-          "PingFang SC", "Microsoft YaHei", sans-serif;
+        font-family: var(--font-sans);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      body {
         display: flex;
         justify-content: center;
-        padding: 48px 24px;
+        background: var(--sidebar-bg);
       }
-      main { width: 100%; max-width: 520px; }
-      header { display: flex; align-items: center; gap: 12px; margin-bottom: 28px; }
-      .logo { width: 44px; height: 44px; border-radius: 10px; }
-      h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.4px; }
-      .sub { margin: 2px 0 0; color: var(--muted); font-size: 13px; }
-      .card {
-        background: var(--card);
-        border: 1px solid var(--line);
-        border-radius: 16px;
-        padding: 20px;
-        box-shadow: 0 10px 30px rgba(15, 20, 40, 0.06);
-      }
-      .status { display: flex; align-items: flex-start; gap: 12px; }
-      .dot {
-        width: 9px; height: 9px; border-radius: 50%; margin-top: 6px;
-        background: var(--muted); flex: none;
-      }
-      .card[data-state="connected"] .dot { background: var(--ok); box-shadow: 0 0 0 4px rgba(26, 157, 90, 0.14); }
-      .card[data-state="error"] .dot { background: var(--warn); box-shadow: 0 0 0 4px rgba(192, 117, 20, 0.14); }
-      .card[data-state="connecting"] .dot { background: var(--accent); animation: pulse 1s infinite ease-in-out; }
-      @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-      .title { font-size: 15.5px; font-weight: 650; }
-      .detail { margin-top: 3px; color: var(--muted); font-size: 12.5px; line-height: 1.45; }
-      button {
-        margin-top: 16px;
+
+      .shell {
         width: 100%;
-        height: 40px;
-        border-radius: 10px;
+        max-width: 980px;
+        min-height: 100vh;
+        display: flex;
+        background: var(--bg);
+        border-left: 1px solid var(--line);
+        border-right: 1px solid var(--line);
+      }
+
+      .tabular {
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Sidebar */
+      .sidebar {
+        width: 224px;
+        flex: none;
+        background: var(--sidebar-bg);
+        border-right: 1px solid var(--line);
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        padding: 32px 16px 24px;
+      }
+
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 11px;
+        padding: 0 8px 22px;
+      }
+
+      .brand img {
+        width: 34px;
+        height: 34px;
+        border-radius: 9px;
+      }
+
+      .brand-name {
+        font-size: 16px;
+        font-weight: 700;
+        letter-spacing: -0.25px;
+      }
+
+      .brand-ver {
+        font-size: 11.5px;
+        color: var(--muted);
+        margin-top: 1px;
+      }
+
+      .nav {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .nav-btn {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        width: 100%;
+        height: 38px;
+        padding: 0 12px;
         border: 0;
+        border-radius: 9px;
+        background: transparent;
+        color: var(--ink-secondary);
+        font: 550 13.5px/1 var(--font-sans);
+        cursor: pointer;
+        text-align: left;
+      }
+
+      .nav-btn:hover {
+        background: rgba(128, 128, 128, 0.08);
+        color: var(--ink);
+      }
+
+      .nav-btn.active {
+        background: var(--surface);
+        color: var(--ink);
+        box-shadow: 0 1px 2px rgba(16, 20, 28, 0.06), 0 0 0 1px var(--line);
+      }
+
+      .nav-count {
+        font-size: 11.5px;
+        color: var(--muted);
+        background: rgba(128, 128, 128, 0.12);
+        padding: 2px 7px;
+        border-radius: 99px;
+      }
+
+      .nav-btn.active .nav-count {
+        background: var(--accent-soft);
+        color: var(--accent-ink);
+      }
+
+      .sidebar-foot {
+        padding: 12px;
+        border-radius: 10px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+      }
+
+      .foot-label {
+        font-size: 11px;
+        color: var(--muted);
+        margin-bottom: 5px;
+      }
+
+      .foot-engine {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: var(--muted);
+        flex: none;
+      }
+
+      .dot.ready {
+        background: var(--ok);
+      }
+
+      /* Main workspace */
+      .main {
+        flex: 1;
+        min-width: 0;
+        padding: 36px 44px;
+        overflow-y: auto;
+      }
+
+      .workspace {
+        max-width: 680px;
+      }
+
+      .page-head {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 16px;
+        padding-bottom: 18px;
+        border-bottom: 1px solid var(--line);
+        margin-bottom: 24px;
+      }
+
+      h1 {
+        margin: 0;
+        font-size: 20px;
+        font-weight: 680;
+        letter-spacing: -0.3px;
+      }
+
+      .status-msg {
+        font-size: 12.5px;
+        color: var(--muted);
+        min-height: 18px;
+      }
+
+      .status-msg.ok {
+        color: var(--ok);
+      }
+
+      .status-msg.error {
+        color: var(--danger);
+      }
+
+      .section-label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink-secondary);
+        margin-bottom: 10px;
+      }
+
+      /* Provider Grid */
+      .provider-grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 10px;
+        margin-bottom: 22px;
+      }
+
+      .provider-card {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: var(--surface);
+        cursor: pointer;
+        text-align: left;
+        font-family: var(--font-sans);
+      }
+
+      .provider-card:hover {
+        border-color: var(--line-strong);
+      }
+
+      .provider-card.selected {
+        border-color: var(--accent);
+        background: var(--accent-card);
+        box-shadow: 0 0 0 1px var(--accent);
+      }
+
+      .provider-icon {
+        width: 20px;
+        height: 20px;
+        flex: none;
+        display: inline-block;
+        background-color: var(--ink);
+        -webkit-mask-size: contain;
+        mask-size: contain;
+        -webkit-mask-repeat: no-repeat;
+        mask-repeat: no-repeat;
+        -webkit-mask-position: center;
+        mask-position: center;
+      }
+
+      .provider-card.selected .provider-icon {
+        background-color: var(--accent-ink);
+      }
+
+      .provider-name {
         font-size: 13.5px;
         font-weight: 600;
-        cursor: pointer;
-        font-family: inherit;
-      }
-      button.primary { background: var(--accent); color: #fff; }
-      button.primary:hover { filter: brightness(1.06); }
-      button.secondary {
-        background: transparent;
-        border: 1px solid var(--line);
         color: var(--ink);
       }
-      button:disabled { opacity: 0.6; cursor: default; }
-      .hint { margin-top: 22px; }
-      .hint h2 { margin: 0 0 6px; font-size: 13px; font-weight: 650; }
-      .hint p { margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
-      .advanced { margin-top: 24px; border-top: 1px solid var(--line); padding-top: 16px; }
-      summary { color: var(--muted); font-size: 12.5px; cursor: pointer; }
-      .advanced input {
-        margin-top: 10px;
+
+      /* Form */
+      .form-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        margin-bottom: 16px;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        margin-bottom: 16px;
+      }
+
+      .form-grid .field {
+        margin-bottom: 0;
+      }
+
+      .field label {
+        font-size: 12.5px;
+        font-weight: 600;
+        color: var(--ink-secondary);
+      }
+
+      .field-note {
+        margin: 2px 0 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .input-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .input-row > input {
+        flex: 1;
+        min-width: 0;
+      }
+
+      input,
+      select {
         width: 100%;
-        height: 36px;
-        padding: 0 10px;
+        height: 40px;
+        padding: 0 12px;
         border-radius: 9px;
-        border: 1px solid var(--line);
-        background: transparent;
+        border: 1px solid var(--line-strong);
+        background: var(--surface);
         color: var(--ink);
-        font: 12px ui-monospace, SFMono-Regular, Menlo, monospace;
+        font: 13.5px/1 var(--font-sans);
+        outline: none;
       }
-      .advanced button { height: 34px; margin-top: 10px; }
-      #message { min-height: 16px; margin: 8px 0 0; color: var(--muted); font-size: 12px; }
-      footer { margin-top: 28px; color: var(--muted); font-size: 11.5px; text-align: center; }
+
+      input:focus,
+      select:focus {
+        border-color: var(--accent);
+        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+
+      input.mono {
+        font-family: var(--font-mono);
+        font-size: 12.5px;
+      }
+
+      select {
+        appearance: none;
+        -webkit-appearance: none;
+        padding-right: 36px;
+        background-image: var(--chevron);
+        background-repeat: no-repeat;
+        background-position: right 12px center;
+        cursor: pointer;
+      }
+
+      .btn {
+        height: 40px;
+        padding: 0 16px;
+        border-radius: 9px;
+        border: 1px solid var(--line-strong);
+        background: var(--surface);
+        color: var(--ink);
+        font: 600 13px/1 var(--font-sans);
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .btn:hover:not(:disabled) {
+        background: var(--surface-hover);
+      }
+
+      .btn:disabled {
+        opacity: 0.55;
+        cursor: default;
+      }
+
+      .btn-primary {
+        border-color: var(--accent);
+        background: var(--accent);
+        color: #ffffff;
+        padding: 0 22px;
+      }
+
+      .btn-primary:hover:not(:disabled) {
+        background: var(--accent-hover);
+      }
+
+      .actions {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-top: 22px;
+      }
+
+      /* History list */
+      .history-toolbar {
+        display: flex;
+        justify-content: flex-end;
+        margin-bottom: 12px;
+      }
+
+      .history-list {
+        display: flex;
+        flex-direction: column;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        overflow: hidden;
+      }
+
+      .jobs-list {
+        margin-bottom: 14px;
+      }
+
+      .job-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 550;
+      }
+
+      .job-badge.active {
+        color: var(--accent-ink);
+      }
+
+      .job-badge.failed {
+        color: var(--danger);
+      }
+
+      .job-badge.cancelled {
+        color: var(--muted);
+      }
+
+      .job-progress {
+        width: 180px;
+        max-width: 100%;
+        height: 4px;
+        border-radius: 99px;
+        background: rgba(128, 128, 128, 0.16);
+        overflow: hidden;
+        margin-top: 4px;
+      }
+
+      .job-progress-bar {
+        height: 100%;
+        background: var(--accent);
+        border-radius: 99px;
+        transition: width 0.25s ease;
+      }
+
+      .job-error {
+        font-size: 12px;
+        color: var(--danger);
+        margin-top: 2px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .history-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 16px;
+        padding: 15px 18px;
+        background: var(--surface);
+      }
+
+      .history-row + .history-row {
+        border-top: 1px solid var(--line);
+      }
+
+      .history-meta-wrap {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+      }
+
+      .history-title {
+        font-size: 14px;
+        font-weight: 600;
+        color: var(--ink);
+        text-decoration: none;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .history-title:hover {
+        text-decoration: underline;
+      }
+
+      .history-meta {
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .history-actions {
+        display: flex;
+        gap: 8px;
+        flex: none;
+      }
+
+      .btn-sm {
+        height: 32px;
+        padding: 0 12px;
+        font-size: 12px;
+        border-radius: 8px;
+      }
+
+      .btn-link {
+        display: inline-flex;
+        align-items: center;
+        text-decoration: none;
+      }
+
+      .btn-danger {
+        color: var(--danger);
+      }
+
+      .empty {
+        color: var(--muted);
+        font-size: 13.5px;
+        margin: 0;
+      }
+
+      @media (max-width: 820px) {
+        .shell {
+          flex-direction: column;
+          border-left: 0;
+          border-right: 0;
+        }
+        .sidebar {
+          width: 100%;
+          border-right: 0;
+          border-bottom: 1px solid var(--line);
+          padding: 16px 20px;
+          gap: 12px;
+        }
+        .brand {
+          padding: 0;
+        }
+        .nav {
+          flex-direction: row;
+        }
+        .nav-btn {
+          width: auto;
+        }
+        .sidebar-foot {
+          display: none;
+        }
+        .main {
+          padding: 28px 20px 48px;
+        }
+        .provider-grid {
+          grid-template-columns: repeat(2, 1fr);
+        }
+        .form-grid {
+          grid-template-columns: 1fr;
+        }
+      }
     </style>
   </head>
   <body>
-    <main>
-      <header>
-        <img class="logo" src="icons/icon-128.png" alt="" />
+    <div class="shell">
+      <aside class="sidebar">
         <div>
-          <h1>VidLingo</h1>
-          <p class="sub" data-i18n="subtitle">AI subtitles for YouTube</p>
-        </div>
-      </header>
-
-      <section class="card" id="card" data-state="disconnected">
-        <div class="status">
-          <span class="dot"></span>
-          <div>
-            <div class="title" id="statusTitle">未连接</div>
-            <div class="detail" id="statusDetail">
-              打开 macOS 版 VidLingo，然后点下面的按钮。
+          <div class="brand">
+            <img src="icons/icon-128.png" alt="VidLingo" />
+            <div>
+              <div class="brand-name">VidLingo</div>
+              <div class="brand-ver tabular" id="version">—</div>
             </div>
           </div>
+          <nav class="nav">
+            <button class="nav-btn active" type="button" data-tab="engine">
+              <span>AI 翻译引擎</span>
+            </button>
+            <button class="nav-btn" type="button" data-tab="history">
+              <span>已翻译字幕</span>
+              <span class="nav-count tabular" id="historyCount">0</span>
+            </button>
+          </nav>
         </div>
-        <button class="primary" id="connect">连接本机应用</button>
-        <button class="secondary" id="reconnect" hidden>重新连接</button>
-      </section>
+      </aside>
 
-      <section class="hint">
-        <h2 data-i18n="moreTitle">更多设置</h2>
-        <p data-i18n="moreBody">
-          翻译语言和翻译历史在 macOS 应用中设置与查看；原文显示和字幕样式在 YouTube 播放器面板里调整。
-        </p>
-      </section>
+      <main class="main">
+        <div class="workspace" id="tab-engine">
+          <div class="section-label">服务商</div>
+          <div class="provider-grid" id="providerGrid"></div>
 
-      <details class="advanced">
-        <summary data-i18n="advanced">连接诊断（高级）</summary>
-        <input id="apiBase" placeholder="http://127.0.0.1:3000" spellcheck="false" />
-        <button class="secondary" id="saveBase" data-i18n="save">保存并连接</button>
-        <p id="message"></p>
-      </details>
+          <div class="form-grid">
+            <div class="field">
+              <label for="targetLang">目标语言</label>
+              <select id="targetLang"></select>
+            </div>
+            <div class="field">
+              <label for="model">模型</label>
+              <div class="input-row">
+                <input id="model" class="mono" list="modelOptions" spellcheck="false" />
+                <datalist id="modelOptions"></datalist>
+                <button id="fetchModels" class="btn" type="button">拉取模型</button>
+              </div>
+            </div>
+          </div>
 
-      <footer>VidLingo · <span id="version">—</span></footer>
-    </main>
+          <div class="field" id="customProtocolField" hidden>
+            <label for="customProtocol">接口协议</label>
+            <select id="customProtocol">
+              <option value="openai">OpenAI 兼容</option>
+              <option value="gemini">Gemini</option>
+              <option value="claude">Claude</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="apiKey">API Key</label>
+            <div class="input-row">
+              <input id="apiKey" class="mono" type="password" placeholder="sk-..." autocomplete="off" spellcheck="false" />
+              <button id="toggleKey" class="btn" type="button">显示</button>
+            </div>
+            <p class="field-note">API Key 仅保存在本地浏览器，不会上传至任何服务器。</p>
+          </div>
+
+          <div class="field">
+            <label for="baseUrl">接口地址</label>
+            <input id="baseUrl" class="mono" type="url" spellcheck="false" />
+          </div>
+
+          <div class="actions">
+            <button id="saveConfig" class="btn btn-primary" type="button">保存配置</button>
+            <span id="statusMsg" class="status-msg" role="status" aria-live="polite"></span>
+          </div>
+        </div>
+
+        <div class="workspace" id="tab-history" hidden>
+          <div id="historyToolbar" class="history-toolbar" hidden>
+            <button id="clearHistory" class="btn btn-sm btn-danger" type="button">清空全部</button>
+          </div>
+          <div id="jobsList" class="history-list jobs-list" hidden></div>
+          <div id="historyList" class="history-list"></div>
+          <p id="historyEmpty" class="empty" hidden>暂无已保存的翻译字幕</p>
+        </div>
+      </main>
+    </div>
+
     <script src="options.js"></script>
   </body>
 </html>

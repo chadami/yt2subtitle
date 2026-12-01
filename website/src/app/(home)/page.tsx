@@ -1,10 +1,10 @@
 import type { Metadata } from "next";
 import { BrandMark } from "@/components/brand-mark";
 import { SiteFooter } from "@/components/site-footer";
-import { chromeWebStoreUrl, getDownloadUrl, siteName, siteUrl } from "@/lib/site";
+import { chromeWebStoreUrl, siteName, siteUrl } from "@/lib/site";
 
 const title = "VidLingo：点开英文视频，马上看到像样的中文字幕";
-const description = "VidLingo 获取 YouTube 现成的字幕，交给 AI 重新分句，并结合上下文翻译。不用下载视频，不用等待识别。由 Mac 应用和 Chrome 插件配合使用。";
+const description = "VidLingo 获取 YouTube 现成的字幕，交给 AI 重新分句，并结合上下文翻译。不用下载视频，不用等待识别，直接在 Chrome 插件中运行。";
 
 export const metadata: Metadata = {
   metadataBase: new URL(siteUrl),
@@ -25,13 +25,11 @@ export const metadata: Metadata = {
 };
 
 export default function HomePage() {
-  const downloadUrl = getDownloadUrl();
-
   return (
     <div className="page">
       <header>
         <BrandMark />
-        <a className="btn" href={downloadUrl}>下载 Mac 版</a>
+        <a className="btn" href={chromeWebStoreUrl} target="_blank" rel="noopener">添加到 Chrome</a>
       </header>
 
       <main>
@@ -87,10 +85,9 @@ export default function HomePage() {
 
         <section id="try">
           <p>如果你也只是想把一个英文视频看完，欢迎试试它。</p>
-          <p>VidLingo 由 Mac 应用和 Chrome 插件配合使用，翻译走你自己的 AI API Key。目前只支持 macOS。</p>
+          <p>VidLingo 直接在 Chrome 插件中运行，不依赖桌面客户端，翻译走你自己的 AI API Key。</p>
           <div className="cta">
-            <a className="btn" href={downloadUrl}>下载 Mac 版</a>
-            <a className="btn btn-quiet" href={chromeWebStoreUrl} target="_blank" rel="noopener">添加到 Chrome</a>
+            <a className="btn" href={chromeWebStoreUrl} target="_blank" rel="noopener">添加到 Chrome</a>
           </div>
         </section>
       </main>

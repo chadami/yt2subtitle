@@ -144,3 +144,24 @@ test('a late panel refresh cannot overwrite a newly started automatic attempt', 
   release({payload:{sourceLang:'en',targetLang:'zh-Hans'}}); await refresh;
   assert.equal(h.states.at(-1).state, 'waiting');
 });
+
+test('auto translation retries on TimeoutError and signal timed out errors', async () => {
+  for (const failure of [
+    Object.assign(new Error('signal timed out'), { name: 'TimeoutError' }),
+    new Error('signal timed out'),
+    new Error('获取 YouTube 字幕信息超时，请稍后重试。')
+  ]) {
+    const h = setup();
+    let attempts = 0;
+    h.ctx.prepareAiSubtitles = async () => {
+      if (++attempts === 1) throw failure;
+      return { payload: { rawCues: [{ start: 0, end: 1, text: 'Hello' }], sourceLang: 'en', targetLang: 'zh-Hans' } };
+    };
+    await h.ctx.maybeAutoTranslateCurrentVideo();
+    assert.equal(h.states.at(-1).state, 'waiting');
+    assert.equal([...h.timers.values()][0].ms, 3000);
+    await h.retry();
+    assert.equal(attempts, 2);
+    assert.equal(h.starts(), 1);
+  }
+});

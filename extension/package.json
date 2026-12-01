@@ -2,7 +2,8 @@
   "name": "@youtube-ai-subtitle/extension",
   "private": true,
   "scripts": {
-    "build": "mkdir -p dist && cp manifest.json background.js contentScript.js popup.html popup.js options.html options.js dist/ && cp -R icons dist/",
+    "bundle:bg": "npx esbuild src/background.ts --bundle --format=esm --platform=browser --target=chrome120 --alias:node:crypto=./src/cryptoShim.ts --outfile=background.js",
+    "build": "npm run bundle:bg && mkdir -p dist && cp manifest.json background.js contentScript.js popup.html popup.js options.html options.js dist/ && cp -R icons dist/",
     "package": "npm run build && cd dist && zip -qrFS ../vidlingo-chrome-store.zip . -x '*.DS_Store' -x '__MACOSX/*'"
   }
 }

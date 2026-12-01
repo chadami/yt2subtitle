@@ -6,58 +6,59 @@ const vm = require('node:vm');
 async function popup(responses, language = 'zh-CN') {
   const html = fs.readFileSync(`${__dirname}/popup.html`, 'utf8');
   const nodes = Object.fromEntries([...html.matchAll(/id="([^"]+)"/g)].map(([, id]) => [id, {
-    textContent: '', hidden: false, disabled: false, classList: { toggle() {} },
+    textContent: '', hidden: false, disabled: false, src: '',
+    classList: { classes: new Set(), toggle(name, force) { force ? this.classes.add(name) : this.classes.delete(name); } },
     addEventListener(type, callback) { this[type] = callback; }
   }]));
   let calls = 0;
+  let openedOptions = 0;
   const context = vm.createContext({
-    navigator: { language }, document: { documentElement: {}, getElementById: id => nodes[id] },
-    chrome: { runtime: { sendMessage: async message => {
-      assert.equal(message.type, 'GET_LOCAL_STATUS');
-      const result = responses[calls++];
-      if (result instanceof Error) throw result;
-      return result;
-    } } }
+    navigator: { language },
+    document: { documentElement: {}, getElementById: id => nodes[id] },
+    chrome: {
+      runtime: {
+        openOptionsPage() { openedOptions++; },
+        sendMessage: async message => {
+          assert.equal(message.type, 'GET_LOCAL_STATUS');
+          const result = responses[calls++];
+          if (result instanceof Error) throw result;
+          return result;
+        }
+      }
+    }
   });
   vm.runInContext(fs.readFileSync(`${__dirname}/popup.js`, 'utf8'), context);
   await new Promise(setImmediate);
-  return { nodes, calls: () => calls };
+  return { nodes, calls: () => calls, openedOptions: () => openedOptions };
 }
-const connected = { ok: true, ai: { configured: true, provider: 'openai', model: 'workbuddy/deepseek-v4.1-flash' } };
 
-test('connected popup shows the current provider and full model and hides connection guide', async () => {
-  const { nodes } = await popup([connected]);
-  assert.equal(nodes.state.textContent, '已连接');
-  assert.equal(nodes.detail.textContent, '本机应用已就绪');
-  assert.equal(nodes.provider.textContent, 'openai');
-  assert.equal(nodes.model.textContent, 'workbuddy/deepseek-v4.1-flash');
-  assert.equal(nodes.engine.hidden, false);
-  assert.equal(nodes.connection.hidden, true);
-  assert.equal(nodes.statusIcon.src, 'icons/popup-check.svg');
+const configured = { ok: true, ai: { configured: true, provider: 'deepseek', model: 'deepseek-chat' } };
+
+test('configured popup shows ready status, provider, model, and opens settings', async () => {
+  const h = await popup([configured]);
+  assert.equal(h.nodes.state.textContent, '已就绪');
+  assert.equal(h.nodes.detail.textContent, 'AI 翻译引擎已配置');
+  assert.equal(h.nodes.provider.textContent, 'deepseek');
+  assert.equal(h.nodes.model.textContent, 'deepseek-chat');
+  assert.equal(h.nodes.engine.hidden, false);
+  assert.equal(h.nodes.statusIcon.src, 'icons/popup-check.svg');
+  assert.equal(h.nodes.openSettingsLabel.textContent, '打开设置');
+  h.nodes.openSettings.click();
+  assert.equal(h.openedOptions(), 1);
 });
 
-test('offline popup retries the local connection and switches to connected', async () => {
-  const h = await popup([new Error('offline'), connected]);
-  assert.equal(h.nodes.state.textContent, '未连接');
-  assert.equal(h.nodes.connection.hidden, false);
+test('unconfigured popup prompts user to configure AI and opens settings', async () => {
+  const h = await popup([{ ok: true, ai: { configured: false, provider: 'deepseek', model: 'deepseek-chat' } }]);
+  assert.equal(h.nodes.state.textContent, '未配置 AI');
   assert.equal(h.nodes.engine.hidden, true);
-  assert.equal(h.nodes.connect.disabled, false);
-  await h.nodes.connect.click();
-  assert.equal(h.calls(), 2);
-  assert.equal(h.nodes.state.textContent, '已连接');
-  assert.equal(h.nodes.connection.hidden, true);
+  assert.equal(h.nodes.statusIcon.src, 'icons/popup-plugs.svg');
+  assert.equal(h.nodes.openSettingsLabel.textContent, '前往配置');
+  h.nodes.openSettings.click();
+  assert.equal(h.openedOptions(), 1);
 });
 
-test('unconfigured AI remains a connected app with a clear empty model state', async () => {
-  const { nodes } = await popup([{ ok: true, ai: { configured: false, provider: 'openai', model: 'default' } }]);
-  assert.equal(nodes.state.textContent, '已连接');
-  assert.equal(nodes.provider.hidden, true);
-  assert.equal(nodes.model.textContent, '尚未配置 AI 模型');
-});
-
-test('failed status response exposes the retry action and supports English', async () => {
-  const { nodes } = await popup([{ ok: false, error: 'unavailable' }], 'en-US');
-  assert.equal(nodes.state.textContent, 'Not connected');
-  assert.equal(nodes.connection.hidden, false);
-  assert.equal(nodes.connectLabel.textContent, 'Connect to local app');
+test('popup supports English copy when browser language is en-US', async () => {
+  const h = await popup([{ ok: false, error: 'unavailable' }], 'en-US');
+  assert.equal(h.nodes.state.textContent, 'AI not configured');
+  assert.equal(h.nodes.openSettingsLabel.textContent, 'Configure AI');
 });

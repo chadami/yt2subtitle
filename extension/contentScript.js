@@ -587,7 +587,7 @@ async function startPlaybackPreview(payload, restartCount = 0) {
   };
   const listen=(event,handler)=>{video.addEventListener(event,handler);state.listeners.push([event,handler]);};
   listen("seeking",()=>{clearTimeout(state.seekTimer);state.seekTimer=null;send(true,true).catch(()=>{});});
-  listen("seeked",()=>{clearTimeout(state.seekTimer);state.seekTimer=setTimeout(()=>{state.seekTimer=null;send(false,true).catch(()=>{});},500);});
+  listen("seeked",()=>{clearTimeout(state.seekTimer);state.seekTimer=setTimeout(()=>{state.seekTimer=null;send(false,true).catch(()=>{});},150);});
   for(const event of ["playing","pause","ended"])listen(event,()=>send(false,true).catch(()=>{}));
   const openPayload={video:payload.video,sourceLang:payload.sourceLang,targetLang:payload.targetLang,captionType:payload.captionType,rawCues:payload.rawCues,position:Math.max(0,video.currentTime||0),paused:video.paused||video.ended};
   const data=await chrome.runtime.sendMessage({type:"OPEN_PLAYBACK_PREVIEW",payload:openPayload}).catch(()=>null);
@@ -840,7 +840,8 @@ async function pollPartialSubtitles(jobId, videoId) {
     }
   }
   const fallbackDone = partial.status === "cancelled" || (partial.status === "failed"
-    && !["running", "waiting"].includes(partial.machineTranslation?.state));
+    && (partial.machineTranslation?.mode === "playback"
+      || !["running", "waiting"].includes(partial.machineTranslation?.state)));
 
 
   const chunkCount = Number(partial.aiChunkCount ?? partial.chunkCount ?? 0);
@@ -998,7 +999,7 @@ async function prepareAiSubtitlesForVideo(videoId) {
   }
 
   if (!hasSession) {
-    throw new Error("请打开 VidLingo，并在插件设置中连接本机应用。");
+    throw new Error("请先在插件设置中配置 AI 模型。");
   }
 
   const video = await collectVideoPayload(videoId);
@@ -1115,7 +1116,16 @@ async function collectVideoPayload(videoId) {
 }
 
 async function fetchCaptionResponse(url, options = {}) {
-  return fetch(url, { ...options, signal: AbortSignal.timeout(12000) });
+  try {
+    return await fetch(url, { ...options, signal: AbortSignal.timeout(12000) });
+  } catch (error) {
+    rethrowCaptionTimeout(error);
+  }
+}
+
+function rethrowCaptionTimeout(error) {
+  if (error?.name === "TimeoutError") throw new Error("获取 YouTube 字幕信息超时，请稍后重试。");
+  throw error;
 }
 
 function hasCaptionTracks(player, videoId) {
@@ -1138,7 +1148,12 @@ async function fetchPlayerResponse(videoId) {
   const watchUrl = `https://www.youtube.com/watch?v=${videoId}&hl=en`;
   const watchResponse = await fetchCaptionResponse(watchUrl, { headers: { "Accept-Language": "en-US" } });
   if (!watchResponse.ok) throw new Error(`YouTube 视频信息获取失败（HTTP ${watchResponse.status}），请稍后重试。`);
-  const html = await watchResponse.text();
+  let html;
+  try {
+    html = await watchResponse.text();
+  } catch (error) {
+    rethrowCaptionTimeout(error);
+  }
   let webPlayer;
   try {
     webPlayer = findBalancedJson(html, "ytInitialPlayerResponse");
@@ -1827,7 +1842,11 @@ async function refreshPlayerPanel() {
     return;
   }
   if (!hasSession) {
-    setPanelState("connect", "请在插件设置中连接本机应用");
+    setPanelState("connect", "请先在插件设置中配置 AI 模型");
+    return;
+  }
+  if (localStatus?.ok && localStatus.ai && !localStatus.ai.configured) {
+    setPanelState("connect", "请先在插件设置中配置 AI 模型");
     return;
   }
   let preparation;
@@ -1875,7 +1894,7 @@ async function refreshPlayerPanel() {
 function engineDisplayName(provider, model) {
   const providerName = String(provider || "").trim();
   const modelName = String(model || "").trim();
-  const names = { deepseek: "DeepSeek", openai: "OpenAI", claude: "Claude", anthropic: "Claude", gemini: "Gemini", google: "Gemini", qwen: "Qwen", moonshot: "Kimi", mimo: "MiMo", xiaomi: "MiMo" };
+  const names = { deepseek: "DeepSeek", openai: "OpenAI", claude: "Claude", anthropic: "Claude", gemini: "Gemini", google: "Gemini", qwen: "Qwen", moonshot: "Kimi", mimo: "MiMo", custom: "自定义" };
   return [names[providerName.toLowerCase()] || providerName, modelName].filter(Boolean).join(" · ") || "未设置";
 }
 
@@ -2058,7 +2077,7 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
   try {
     const connection = await chrome.runtime.sendMessage({ type: "ENSURE_SESSION" });
     if (!isCurrentAction()) return;
-    if (!connection?.ok) throw new Error("请在插件设置中连接 VidLingo 本机应用。");
+    if (!connection?.ok) throw new Error("请先在插件设置中配置 AI 模型。");
     const preparation = preparedPayload
       ? { payload: preparedPayload }
       : await prepareAiSubtitles().catch(async (error) => {
@@ -2119,7 +2138,7 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
       showCaptionGuide(videoId, () => startTranslationFromPlayer(forceRegenerate));
       return;
     }
-    const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo/i.test(message);
+    const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo|配置\s*AI|API\s*Key/i.test(message);
     if(playbackPreview&&!needsConnection)setPanelState("working","系统翻译已启动，AI 暂不可用");
     else setPanelState(needsConnection ? "connect" : "error", message);
   } finally {
@@ -2136,7 +2155,10 @@ async function retryAiTranslationFromPlayer() {
   try {
     const result = await chrome.runtime.sendMessage({ type: "RETRY_SUBTITLE_JOB", jobId, videoId, title: document.title });
     if (!result?.ok) throw new Error(result?.error || "AI 重试失败");
-    if (getVideoId() === videoId) startPanelJobPolling(jobId, videoId);
+    if (getVideoId() === videoId) {
+      if (typeof startPartialSubtitlePolling === "function") startPartialSubtitlePolling(jobId, videoId);
+      startPanelJobPolling(jobId, videoId);
+    }
   } catch (error) {
     if (getVideoId() === videoId) setPanelState("fallback", error?.message || String(error));
   } finally { panelActionInProgress = false; }
@@ -2208,7 +2230,14 @@ function startPanelJobPolling(jobId, videoId) {
         setPanelState("ready", "AI 字幕已生成并加载");
       } else if (job.status === "failed") {
         if (playbackPreview?.videoId === videoId) {
-          setPanelState("fallback", `AI 翻译已中断：${job.error || "请求失败"}。当前使用系统翻译，可重试 AI。`);
+          stopPanelJobPolling({ preserveJobId: true });
+          if (typeof stopPartialSubtitlePolling === "function") stopPartialSubtitlePolling();
+          const hasAiProgress = Number(job.progress || 0) > 25;
+          const baseMessage = hasAiProgress
+            ? "部分 AI 字幕已加载，其余使用系统翻译"
+            : "当前使用系统翻译";
+          const reason = job.error ? `（${job.error}）` : "";
+          setPanelState("fallback", `${baseMessage}${reason}`);
           return;
         }
         updateMachinePreviewFeedback(job.machineTranslation, videoId);
@@ -2243,9 +2272,9 @@ function startPanelJobPolling(jobId, videoId) {
   poll();
 }
 
-function stopPanelJobPolling() {
+function stopPanelJobPolling({ preserveJobId = false } = {}) {
   panelJobPollGeneration++;
-  currentPanelJobId = "";
+  if (!preserveJobId) currentPanelJobId = "";
   if (panelJobPollTimer) clearInterval(panelJobPollTimer);
   panelJobPollTimer = null;
 }
@@ -2261,7 +2290,8 @@ function scheduleAutoTranslationRetry(error, videoId, runId) {
   if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
   const message = error?.message || String(error);
   const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo/i.test(message);
-  const retryable = /字幕|caption|fetch|network|HTTP|timeout|超时/i.test(message);
+  const retryable = error?.name === "TimeoutError"
+    || /字幕|caption|fetch|network|HTTP|timeout|timed\s*out|超时/i.test(message);
   if (needsConnection || !retryable || autoTranslationRetryCount >= 3) {
     setPanelState(needsConnection ? "connect" : "error", message);
     return;
