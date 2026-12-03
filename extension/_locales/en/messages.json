@@ -1,0 +1,500 @@
+{
+  "extDescription": {
+    "message": "Create natural, readable YouTube subtitles with your own AI API key."
+  },
+  "popupGuide": {
+    "message": "Guide"
+  },
+  "popupProviderHeading": {
+    "message": "AI Provider"
+  },
+  "popupChecking": {
+    "message": "Checking…"
+  },
+  "popupConfiguredBadge": {
+    "message": "Configured"
+  },
+  "popupUnconfiguredBadge": {
+    "message": "Not configured"
+  },
+  "popupConfigureProvider": {
+    "message": "Configure AI provider"
+  },
+  "popupUnconfigured": {
+    "message": "Set up a provider to translate subtitles"
+  },
+  "popupGoToSettings": {
+    "message": "Open settings"
+  },
+  "popupSettings": {
+    "message": "Settings"
+  },
+  "optionsPageTitle": {
+    "message": "VidLingo Settings"
+  },
+  "navAiEngine": {
+    "message": "AI Engine"
+  },
+  "navTranslatedSubtitles": {
+    "message": "Saved Subtitles"
+  },
+  "sectionProvider": {
+    "message": "Provider"
+  },
+  "providerCustom": {
+    "message": "Custom"
+  },
+  "providerQwen": {
+    "message": "Qwen"
+  },
+  "labelApiProtocol": {
+    "message": "API Protocol"
+  },
+  "protocolOpenaiCompatible": {
+    "message": "OpenAI Compatible"
+  },
+  "labelBaseUrl": {
+    "message": "Base URL"
+  },
+  "labelApiKey": {
+    "message": "API Key"
+  },
+  "btnShow": {
+    "message": "Show"
+  },
+  "btnHide": {
+    "message": "Hide"
+  },
+  "apiKeyPrivacyNote": {
+    "message": "Your API key is stored locally in your browser and never uploaded to any server."
+  },
+  "labelModel": {
+    "message": "Model"
+  },
+  "placeholderCustomModel": {
+    "message": "e.g. gpt-4.1-mini"
+  },
+  "btnFetchModels": {
+    "message": "Fetch Models"
+  },
+  "labelTargetLanguage": {
+    "message": "Target Language"
+  },
+  "btnSaveConfig": {
+    "message": "Save"
+  },
+  "btnClearAll": {
+    "message": "Clear All"
+  },
+  "historyEmpty": {
+    "message": "No saved subtitles yet"
+  },
+  "confirmClearHistory": {
+    "message": "Clear all saved subtitles and local cache?"
+  },
+  "btnOpenVideo": {
+    "message": "Open Video"
+  },
+  "btnStop": {
+    "message": "Stop"
+  },
+  "btnRetry": {
+    "message": "Retry"
+  },
+  "btnDelete": {
+    "message": "Delete"
+  },
+  "btnExportVtt": {
+    "message": "Export VTT"
+  },
+  "historyCueCount": {
+    "message": "$COUNT$ cues",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "jobStatusPreparing": {
+    "message": "Preparing…"
+  },
+  "jobStatusTranslating": {
+    "message": "Translating · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "jobStatusFinalizing": {
+    "message": "Finalizing…"
+  },
+  "jobStatusFailed": {
+    "message": "Failed"
+  },
+  "jobStatusCancelled": {
+    "message": "Stopped"
+  },
+  "statusErrBaseUrlProtocol": {
+    "message": "Base URL must start with http:// or https://"
+  },
+  "statusErrBaseUrlInvalid": {
+    "message": "Invalid Base URL format"
+  },
+  "statusErrOriginPermission": {
+    "message": "Permission to access $ORIGIN$ was not granted",
+    "placeholders": {
+      "origin": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrlFirst": {
+    "message": "Please enter the Base URL first"
+  },
+  "statusErrFillApiKeyFirst": {
+    "message": "Please enter the API Key first"
+  },
+  "statusFetchingModels": {
+    "message": "Fetching models…"
+  },
+  "statusErrFetchModels": {
+    "message": "Failed to fetch models"
+  },
+  "statusModelsFetched": {
+    "message": "Fetched $COUNT$ models",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrl": {
+    "message": "Please enter the Base URL"
+  },
+  "statusErrFillApiKey": {
+    "message": "Please enter the API Key"
+  },
+  "statusErrFillModel": {
+    "message": "Please enter a model name"
+  },
+  "statusConfigSaved": {
+    "message": "Settings saved"
+  },
+  "statusErrSaveFailed": {
+    "message": "Failed to save"
+  },
+  "pendingTranslationText": {
+    "message": "Subtitles are being prepared…"
+  },
+  "aiTranslationLabel": {
+    "message": "AI Translation"
+  },
+  "googleTranslationLabel": {
+    "message": "Google Translate"
+  },
+  "systemTranslationLabel": {
+    "message": "System Translation"
+  },
+  "dragHandleAria": {
+    "message": "Drag subtitle position"
+  },
+  "dragHandleTitle": {
+    "message": "Drag to move, double-click to reset"
+  },
+  "playerButtonLabel": {
+    "message": "AI Subtitles"
+  },
+  "panelAriaLabel": {
+    "message": "AI Subtitle Settings"
+  },
+  "panelGenerateTitle": {
+    "message": "Generate AI Subtitles"
+  },
+  "panelStatusReady": {
+    "message": "Ready"
+  },
+  "panelAutoTranslate": {
+    "message": "Auto Translate"
+  },
+  "panelSourcePriority": {
+    "message": "Source Captions"
+  },
+  "panelSourcePriorityAuto": {
+    "message": "Auto-generated first"
+  },
+  "panelSourcePriorityManual": {
+    "message": "Author captions first"
+  },
+  "panelShowSourceText": {
+    "message": "Show Original"
+  },
+  "panelAiEngine": {
+    "message": "AI Engine"
+  },
+  "panelEngineUnset": {
+    "message": "Not configured"
+  },
+  "panelSubtitleStyle": {
+    "message": "Subtitle Style"
+  },
+  "panelBackAria": {
+    "message": "Back"
+  },
+  "styleTranslationSize": {
+    "message": "Translation Size"
+  },
+  "styleOriginalSize": {
+    "message": "Original Size"
+  },
+  "stylePosition": {
+    "message": "Position"
+  },
+  "styleOpacity": {
+    "message": "Opacity"
+  },
+  "styleResetPosition": {
+    "message": "Reset Position"
+  },
+  "actionStart": {
+    "message": "Translate"
+  },
+  "actionPreparing": {
+    "message": "Fetching…"
+  },
+  "actionRetry": {
+    "message": "Retry"
+  },
+  "actionStop": {
+    "message": "Stop"
+  },
+  "actionRetryAi": {
+    "message": "Retry AI"
+  },
+  "actionRetranslate": {
+    "message": "Retranslate"
+  },
+  "actionNative": {
+    "message": "Native"
+  },
+  "actionConfigure": {
+    "message": "Configure"
+  },
+  "actionReload": {
+    "message": "Refresh"
+  },
+  "actionNoTranslationNeeded": {
+    "message": "Same Language"
+  },
+  "statusOpenYoutubeVideo": {
+    "message": "Open a YouTube video first"
+  },
+  "statusConfigureAiModel": {
+    "message": "Configure an AI model in extension settings first"
+  },
+  "statusNativeTrackNotReady": {
+    "message": "Found native subtitles in target language, waiting for player"
+  },
+  "statusLoadingTask": {
+    "message": "Loading translation task"
+  },
+  "statusAiSubtitlesLoaded": {
+    "message": "AI subtitles loaded"
+  },
+  "statusExtensionUpdated": {
+    "message": "VidLingo was updated, please refresh the page"
+  },
+  "statusAutoTranslateOff": {
+    "message": "Auto translate is off"
+  },
+  "statusAutoTranslateChecking": {
+    "message": "Auto translate enabled, checking captions…"
+  },
+  "statusExtractingCaptions": {
+    "message": "Extracting video captions…"
+  },
+  "statusLoadedExistingAiSubtitles": {
+    "message": "Loaded saved AI subtitles"
+  },
+  "statusCreateJobFailed": {
+    "message": "Failed to start translation task"
+  },
+  "statusJobStarted": {
+    "message": "Translation started"
+  },
+  "statusSystemTranslationAiUnavailable": {
+    "message": "System translation active, AI unavailable"
+  },
+  "statusContinuingAiTranslation": {
+    "message": "Resuming AI translation…"
+  },
+  "statusAiRetryFailed": {
+    "message": "AI retry failed"
+  },
+  "statusStopJobFailed": {
+    "message": "Failed to stop task"
+  },
+  "statusJobStoppedKept": {
+    "message": "Task stopped, generated subtitles kept"
+  },
+  "statusStopFailedRetry": {
+    "message": "Failed to stop, please retry"
+  },
+  "statusLoadFailedRetrying": {
+    "message": "AI subtitles generated, load failed, retrying…"
+  },
+  "statusAiSubtitlesGeneratedLoaded": {
+    "message": "AI subtitles generated and loaded"
+  },
+  "statusPartialAiAndSystem": {
+    "message": "Partial AI subtitles loaded, rest using system translation"
+  },
+  "statusUsingSystemTranslation": {
+    "message": "Using system translation"
+  },
+  "statusTranslationFailedRetry": {
+    "message": "Translation failed, please retry"
+  },
+  "statusTranslatingProgress": {
+    "message": "Translating · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusAutoRetryCountdown": {
+    "message": "Captions unavailable, retrying in $SECONDS$s ($ATTEMPT$/3)",
+    "placeholders": {
+      "seconds": { "content": "$1" },
+      "attempt": { "content": "$2" }
+    }
+  },
+  "statusAutoTranslateFetching": {
+    "message": "Auto translate enabled, fetching captions…"
+  },
+  "statusPlayerNotReady": {
+    "message": "Player is not ready, please retry"
+  },
+  "statusSameLanguage": {
+    "message": "Source ($SOURCE$) matches target ($TARGET$), no translation needed",
+    "placeholders": {
+      "source": { "content": "$1" },
+      "target": { "content": "$2" }
+    }
+  },
+  "statusNativeTrackUsed": {
+    "message": "Using built-in $LANG$ subtitles",
+    "placeholders": {
+      "lang": { "content": "$1" }
+    }
+  },
+  "guidePlayToLoadCaptions": {
+    "message": "Play a few seconds to load captions, VidLingo will continue automatically"
+  },
+  "guideClickCcToContinue": {
+    "message": "Click CC to turn on captions, VidLingo will continue automatically"
+  },
+  "errorCcNotLoadedYet": {
+    "message": "YouTube hasn't loaded captions yet. Play for a few seconds to continue."
+  },
+  "errorTurnOnCcFirst": {
+    "message": "Turn on YouTube CC first: click the player's CC button to continue."
+  },
+  "errorNoCaptionTracks": {
+    "message": "YouTube returned no usable caption tracks."
+  },
+  "errorCaptionFetchTimeout": {
+    "message": "Timed out fetching YouTube captions, please retry."
+  },
+  "errorYoutubeVerification": {
+    "message": "YouTube requires verification. Confirm the video plays normally, then retry."
+  },
+  "errorYoutubeUnavailable": {
+    "message": "YouTube captions temporarily unavailable ($STATUS$). Confirm playback and retry.",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorYoutubeNoUsableTrack": {
+    "message": "YouTube returned no usable caption tracks. Check native CC in the player and retry."
+  },
+  "errorYoutubeWatchFetchFailed": {
+    "message": "Failed to fetch YouTube video info (HTTP $STATUS$), please retry.",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorCaptionEmptyContent": {
+    "message": "Found caption track, but YouTube returned empty content$DETAIL$. Turn on CC, play a few seconds, and retry.",
+    "placeholders": {
+      "detail": { "content": "$1" }
+    }
+  },
+  "statusMachineCompleted": {
+    "message": "System translation completed · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineWaiting": {
+    "message": "System translation waiting · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineRunning": {
+    "message": "System translating · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineCountTotal": {
+    "message": "$DONE$/$TOTAL$ cues",
+    "placeholders": {
+      "done": { "content": "$1" },
+      "total": { "content": "$2" }
+    }
+  },
+  "statusMachineCountDone": {
+    "message": "$DONE$ cues",
+    "placeholders": {
+      "done": { "content": "$1" }
+    }
+  },
+  "statusMachineLangMissing": {
+    "message": "System translation language pack not installed"
+  },
+  "statusMachineFallbackRetry": {
+    "message": "System fallback unavailable, retrying"
+  },
+  "statusMachineUnavailableKept": {
+    "message": "$ERROR$; completed AI subtitles kept",
+    "placeholders": {
+      "error": { "content": "$1" }
+    }
+  },
+  "notifySubtitlesReadyTitle": {
+    "message": "Subtitles ready"
+  },
+  "notifySubtitlesReadyBody": {
+    "message": "Your translated subtitles are ready."
+  },
+  "notifySubtitlesFailedTitle": {
+    "message": "AI subtitle generation failed"
+  },
+  "notifySubtitlesFailedBody": {
+    "message": "Subtitle generation did not complete."
+  },
+  "errConfigureApiKeyAndModel": {
+    "message": "Please configure your AI API Key and model in extension settings first."
+  },
+  "errMissingVideoId": {
+    "message": "Missing video ID"
+  },
+  "errJobNotFound": {
+    "message": "Task not found"
+  },
+  "errJobNotFoundRegenerate": {
+    "message": "Task not found, please regenerate"
+  },
+  "errNoRunningJob": {
+    "message": "No running task"
+  },
+  "errSubtitleNotFound": {
+    "message": "Subtitle record not found"
+  },
+  "errJobCancelled": {
+    "message": "Task stopped"
+  }
+}

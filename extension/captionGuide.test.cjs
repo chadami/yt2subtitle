@@ -15,6 +15,7 @@ function setup({ pressed = 'false', entries = [] } = {}) {
   const player = { querySelector: () => button, getBoundingClientRect: () => ({ left: 100 }),
     appendChild: node => { node.isConnected = true; appended.push(node); } };
   const ctx = vm.createContext({
+    i18n: (_k, f) => f,
     URL, CAPTION_GUIDE_ID: 'guide', captionGuide: null, recentCaptionRequestUrls: [], subtitlePreparationCache: {},
     getVideoId: () => 'v', ensurePlayerControlStyles() {},
     performance: { getEntriesByType: () => entries },

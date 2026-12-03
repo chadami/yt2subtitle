@@ -22,6 +22,7 @@ import {
   type JobRecord,
   type SubtitleStore
 } from "./store.js";
+import { t } from "./i18n.js";
 
 const FIRST_REQUEST_CUES = 3;
 const REQUEST_CUES = 12;
@@ -33,7 +34,7 @@ const AI_BUDGET_MS = 120_000;
 
 export class JobCancelled extends Error {
   constructor() {
-    super("任务已停止");
+    super(t("errJobCancelled", "任务已停止"));
     this.name = "JobCancelled";
   }
 }
@@ -49,6 +50,141 @@ type RequestUnit = { chunkIndex: number; cues: CleanCue[] };
 
 const operations = new Map<string, Set<AbortController>>();
 const runningJobs = new Set<string>();
+const playbackPositions = new Map<string, number>();
+let foregroundJobId: string | null = null;
+
+export function setForegroundJob(jobId: string | null) {
+  foregroundJobId = jobId ? String(jobId) : null;
+}
+
+export function getForegroundJobId(): string | null {
+  return foregroundJobId;
+}
+
+type PoolWaiter = {
+  jobId: string;
+  firstUnit: boolean;
+  seq: number;
+  signal: AbortSignal;
+  resolve: (release: () => void) => void;
+  reject: (reason?: unknown) => void;
+  onAbort: () => void;
+};
+
+class GlobalAiPool {
+  private inFlight = 0;
+  private seqCounter = 0;
+  private waiters: PoolWaiter[] = [];
+
+  constructor(private readonly maxConcurrency: number) {}
+
+  acquire(jobId: string, firstUnit: boolean, signal: AbortSignal): Promise<() => void> {
+    if (signal.aborted) {
+      return Promise.reject(signal.reason);
+    }
+    if (this.inFlight < this.maxConcurrency) {
+      this.inFlight++;
+      return Promise.resolve(this.makeRelease());
+    }
+    return new Promise<() => void>((resolve, reject) => {
+      const waiter: PoolWaiter = {
+        jobId,
+        firstUnit,
+        seq: ++this.seqCounter,
+        signal,
+        resolve,
+        reject,
+        onAbort: () => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
+          reject(signal.reason);
+        }
+      };
+      this.waiters.push(waiter);
+      signal.addEventListener("abort", waiter.onAbort, { once: true });
+    });
+  }
+
+  private makeRelease(): () => void {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlight = Math.max(0, this.inFlight - 1);
+      this.drain();
+    };
+  }
+
+  private compareWaiters(a: PoolWaiter, b: PoolWaiter): number {
+    const aFg = a.jobId === foregroundJobId ? 0 : 1;
+    const bFg = b.jobId === foregroundJobId ? 0 : 1;
+    if (aFg !== bFg) return aFg - bFg;
+    const aFirst = a.firstUnit ? 0 : 1;
+    const bFirst = b.firstUnit ? 0 : 1;
+    if (aFirst !== bFirst) return aFirst - bFirst;
+    return a.seq - b.seq;
+  }
+
+  private drain() {
+    while (this.inFlight < this.maxConcurrency && this.waiters.length > 0) {
+      let bestIndex = 0;
+      for (let i = 1; i < this.waiters.length; i++) {
+        if (this.compareWaiters(this.waiters[i], this.waiters[bestIndex]) < 0) {
+          bestIndex = i;
+        }
+      }
+      const [waiter] = this.waiters.splice(bestIndex, 1);
+      waiter.signal.removeEventListener("abort", waiter.onAbort);
+      if (waiter.signal.aborted) {
+        waiter.reject(waiter.signal.reason);
+        continue;
+      }
+      this.inFlight++;
+      waiter.resolve(this.makeRelease());
+    }
+  }
+}
+
+const globalAiPool = new GlobalAiPool(AI_REQUEST_CONCURRENCY);
+
+export function normalizePlaybackPosition(value: unknown): number {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+
+export function updateJobPlaybackPosition(jobId: string, position: number): boolean {
+  if (!runningJobs.has(jobId)) return false;
+  playbackPositions.set(jobId, normalizePlaybackPosition(position));
+  return true;
+}
+
+function compareUnitsByStart(a: RequestUnit, b: RequestUnit): number {
+  const aStart = a.cues[0]?.start ?? 0;
+  const bStart = b.cues[0]?.start ?? 0;
+  if (aStart !== bStart) return aStart - bStart;
+  return (a.cues[0]?.index ?? 0) - (b.cues[0]?.index ?? 0);
+}
+
+export function pickNextUnitIndex(units: RequestUnit[], position: number): number {
+  if (!units.length) return -1;
+  let bestForwardIndex = -1;
+  let bestFallbackIndex = 0;
+
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i];
+    if (compareUnitsByStart(unit, units[bestFallbackIndex]) < 0) {
+      bestFallbackIndex = i;
+    }
+    const unitEnd = unit.cues[unit.cues.length - 1]?.end ?? 0;
+    if (unitEnd >= position) {
+      if (bestForwardIndex === -1 || compareUnitsByStart(unit, units[bestForwardIndex]) < 0) {
+        bestForwardIndex = i;
+      }
+    }
+  }
+
+  return bestForwardIndex !== -1 ? bestForwardIndex : bestFallbackIndex;
+}
 
 export function abortJobOperations(jobId: string) {
   for (const controller of operations.get(jobId) || []) {
@@ -151,10 +287,13 @@ export async function runSubtitleJob(jobId: string, deps: JobEngineDeps): Promis
       const job = await store.getJob(jobId);
       if (!job) throw new Error("Job not found");
       if (job.status === "cancelled") throw new JobCancelled();
+      if (!playbackPositions.has(jobId)) {
+        playbackPositions.set(jobId, normalizePlaybackPosition(job.playbackPosition));
+      }
 
       const aiConfigRecord = await deps.getAiConfig();
       if (!aiConfigRecord.apiKey || !aiConfigRecord.model) {
-        throw new Error("请先在插件设置中配置 AI API Key 和模型。");
+        throw new Error(t("errConfigureApiKeyAndModel", "请先在插件设置中配置 AI API Key 和模型。"));
       }
 
       const aiConfig: AiConfig = {
@@ -186,16 +325,50 @@ export async function runSubtitleJob(jobId: string, deps: JobEngineDeps): Promis
       let firstUnit: RequestUnit | undefined;
       const needsFirstResult = !chunkResults.some((cues) => cues.length > 0);
 
-      chunks.forEach((chunk, chunkIndex) => {
+      const pendingByChunk = chunks.map((chunk, chunkIndex) => {
         const covered = coveredSourceIndexes(chunkResults[chunkIndex]);
         for (const sourceIndex of covered) completedSources.add(sourceIndex);
-        let pending = chunk.filter((cue) => !covered.has(cue.index));
-        if (needsFirstResult && !firstUnit && pending.length) {
-          firstUnit = { chunkIndex, cues: pending.slice(0, FIRST_REQUEST_CUES) };
-          pending = pending.slice(FIRST_REQUEST_CUES);
-        }
-        units.push(...requestUnits(chunkIndex, pending));
+        return chunk.filter((cue) => !covered.has(cue.index));
       });
+
+      if (needsFirstResult) {
+        const anchorPosition = playbackPositions.get(jobId) ?? normalizePlaybackPosition(job.playbackPosition);
+        let anchorChunkIndex = -1;
+        let anchorCueOffset = 0;
+
+        for (let chunkIndex = 0; chunkIndex < pendingByChunk.length; chunkIndex++) {
+          const pending = pendingByChunk[chunkIndex];
+          const offset = pending.findIndex((cue) => cue.end >= anchorPosition);
+          if (offset !== -1) {
+            anchorChunkIndex = chunkIndex;
+            anchorCueOffset = offset;
+            break;
+          }
+          if (anchorChunkIndex === -1 && pending.length > 0) {
+            anchorChunkIndex = chunkIndex;
+            anchorCueOffset = 0;
+          }
+        }
+
+        pendingByChunk.forEach((pending, chunkIndex) => {
+          if (chunkIndex === anchorChunkIndex && pending.length) {
+            const before = pending.slice(0, anchorCueOffset);
+            if (before.length) units.push(...requestUnits(chunkIndex, before));
+            firstUnit = {
+              chunkIndex,
+              cues: pending.slice(anchorCueOffset, anchorCueOffset + FIRST_REQUEST_CUES)
+            };
+            const after = pending.slice(anchorCueOffset + FIRST_REQUEST_CUES);
+            if (after.length) units.push(...requestUnits(chunkIndex, after));
+          } else if (pending.length) {
+            units.push(...requestUnits(chunkIndex, pending));
+          }
+        });
+      } else {
+        pendingByChunk.forEach((pending, chunkIndex) => {
+          if (pending.length) units.push(...requestUnits(chunkIndex, pending));
+        });
+      }
 
       const positionByIndex = new Map(cleanCues.map((cue, position) => [cue.index, position]));
       const cleanCueByIndex = new Map(cleanCues.map((cue) => [cue.index, cue]));
@@ -236,13 +409,49 @@ export async function runSubtitleJob(jobId: string, deps: JobEngineDeps): Promis
         await store.saveJob(job);
       }
 
-      if (firstUnit) await runUnit(firstUnit, true);
+      let firstRelease: (() => void) | null = null;
+      if (firstUnit) {
+        firstRelease = await globalAiPool.acquire(jobId, true, poolSignal);
+        try {
+          await runUnit(firstUnit, true);
+        } catch (error) {
+          firstRelease();
+          firstRelease = null;
+          throw error;
+        }
+        if (!units.length || poolSignal.aborted) {
+          firstRelease();
+          firstRelease = null;
+        }
+      }
 
       let failure: unknown;
-      await Promise.all(
-        Array.from({ length: Math.min(AI_REQUEST_CONCURRENCY, units.length) }, async () => {
-          while (units.length && !poolSignal.aborted) {
-            const unit = units.shift()!;
+      const workerCount = Math.min(AI_REQUEST_CONCURRENCY, units.length);
+      const workerPromises = Array.from({ length: workerCount }, () => {
+        let slotPromise: Promise<() => void> | null = globalAiPool.acquire(jobId, false, poolSignal);
+        return (async () => {
+          while (slotPromise && !poolSignal.aborted) {
+            let release: () => void;
+            try {
+              release = await slotPromise;
+            } catch {
+              return;
+            }
+            slotPromise = null;
+
+            if (poolSignal.aborted || !units.length) {
+              release();
+              return;
+            }
+
+            const position = playbackPositions.get(jobId) ?? normalizePlaybackPosition(job.playbackPosition);
+            const nextIndex = pickNextUnitIndex(units, position);
+            if (nextIndex < 0) {
+              release();
+              return;
+            }
+            const [unit] = units.splice(nextIndex, 1);
+            let splitRetry = false;
             try {
               await runUnit(unit, false);
             } catch (error) {
@@ -257,17 +466,31 @@ export async function runSubtitleJob(jobId: string, deps: JobEngineDeps): Promis
                   { chunkIndex: unit.chunkIndex, cues: unit.cues.slice(0, midpoint) },
                   { chunkIndex: unit.chunkIndex, cues: unit.cues.slice(midpoint) }
                 );
-                continue;
+                splitRetry = true;
+              } else {
+                if (failure === undefined) {
+                  failure = error;
+                  pool.abort(error);
+                }
+                release();
+                return;
               }
-              if (failure === undefined) {
-                failure = error;
-                pool.abort(error);
-              }
-              return;
             }
+
+            if ((units.length > 0 || splitRetry) && !poolSignal.aborted) {
+              slotPromise = globalAiPool.acquire(jobId, false, poolSignal);
+            }
+            release();
           }
-        })
-      );
+        })();
+      });
+
+      if (firstRelease) {
+        firstRelease();
+        firstRelease = null;
+      }
+
+      await Promise.all(workerPromises);
 
       if (failure !== undefined) throw failure;
       jobSignal.throwIfAborted();
@@ -340,6 +563,8 @@ export async function runSubtitleJob(jobId: string, deps: JobEngineDeps): Promis
     return existing;
   } finally {
     runningJobs.delete(jobId);
+    playbackPositions.delete(jobId);
+    if (foregroundJobId === jobId) foregroundJobId = null;
   }
 }
 

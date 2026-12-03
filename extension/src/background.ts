@@ -5,7 +5,11 @@ import {
   ensureJobRunning,
   getJobPartialCues,
   hashRawCues,
+  isJobRunning,
+  normalizePlaybackPosition,
   runSubtitleJob,
+  setForegroundJob,
+  updateJobPlaybackPosition,
   type JobEngineDeps
 } from "./jobEngine.js";
 import {
@@ -18,6 +22,7 @@ import {
   type StoredProvider,
   type SubtitleStore
 } from "./store.js";
+import { t } from "./i18n.js";
 
 const PENDING_JOB_TTL_MS = 24 * 60 * 60 * 1000;
 const JOB_ALARM_NAME = "check-subtitle-jobs";
@@ -59,7 +64,24 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     await chrome.runtime.openOptionsPage();
   });
 
+  const jobTabs = new Map<string, Set<number>>();
+
+  function trackJobTab(jobId: string, tabId?: number) {
+    if (!jobId || typeof tabId !== "number" || !Number.isFinite(tabId)) return;
+    let tabs = jobTabs.get(jobId);
+    if (!tabs) {
+      tabs = new Set<number>();
+      jobTabs.set(jobId, tabs);
+    }
+    tabs.add(tabId);
+  }
+
+  function untrackJob(jobId: string) {
+    if (jobId) jobTabs.delete(jobId);
+  }
+
   async function onJobResolved(job: JobRecord) {
+    untrackJob(job.jobId);
     const { pendingJobs = [] } = await storage.get(["pendingJobs"]);
     const remaining = (pendingJobs as Array<{ jobId: string }>).filter((item) => item.jobId !== job.jobId);
     if (remaining.length !== pendingJobs.length) {
@@ -68,14 +90,14 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     if (job.status === "completed") {
       await notify(
         `subtitle-ready-${job.jobId}`,
-        "Subtitles ready",
-        job.title || "Your translated subtitles are ready."
+        t("notifySubtitlesReadyTitle", "Subtitles ready"),
+        job.title || t("notifySubtitlesReadyBody", "Your translated subtitles are ready.")
       ).catch(() => {});
     } else if (job.status === "failed") {
       await notify(
         `subtitle-failed-${job.jobId}`,
-        "AI subtitle generation failed",
-        job.error || job.title || "Subtitle generation did not complete."
+        t("notifySubtitlesFailedTitle", "AI subtitle generation failed"),
+        job.error || job.title || t("notifySubtitlesFailedBody", "Subtitle generation did not complete.")
       ).catch(() => {});
     }
   }
@@ -114,19 +136,22 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     captionType?: "manual" | "auto";
     styleId?: string;
     forceRegenerate?: boolean;
+    playbackPosition?: number;
+    isForeground?: boolean;
     rawCues: RawCue[];
   }) {
     const ai = await loadAiConfig(storage as typeof chrome.storage.local);
     if (!ai.apiKey || !ai.model) {
-      throw new Error("请先在插件设置中配置 AI API Key 和模型。");
+      throw new Error(t("errConfigureApiKeyAndModel", "请先在插件设置中配置 AI API Key 和模型。"));
     }
     const videoId = payload.videoId || payload.video?.videoId;
-    if (!videoId) throw new Error("缺少视频 ID");
+    if (!videoId) throw new Error(t("errMissingVideoId", "缺少视频 ID"));
 
     const sourceLang = payload.sourceLang || "en";
     const targetLang = payload.targetLang || "zh-Hans";
     const captionType = payload.captionType === "auto" ? "auto" : "manual";
     const styleId = payload.styleId || "accurate";
+    const playbackPosition = normalizePlaybackPosition(payload.playbackPosition);
     const rawCues = Array.isArray(payload.rawCues) ? payload.rawCues : [];
     const cueHash = hashRawCues(rawCues);
 
@@ -135,8 +160,51 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     } else {
       const existingActive = await store.findActiveJob(videoId, targetLang, cueHash);
       if (existingActive) {
+        if (payload.isForeground !== false) {
+          setForegroundJob(existingActive.jobId);
+        }
+        if (isJobRunning(existingActive.jobId)) {
+          updateJobPlaybackPosition(existingActive.jobId, playbackPosition);
+        } else if (playbackPosition > 0) {
+          existingActive.playbackPosition = playbackPosition;
+          existingActive.updatedAt = Date.now();
+          await store.saveJob(existingActive);
+        }
         void ensureJobRunning(existingActive.jobId, engineDeps);
         return { ok: true, jobId: existingActive.jobId, status: existingActive.status };
+      }
+      const resumable = await store.findResumableJob(videoId, targetLang, cueHash);
+      if (resumable) {
+        const now = Date.now();
+        resumable.status = "queued";
+        resumable.error = null;
+        resumable.playbackPosition = playbackPosition;
+        resumable.updatedAt = now;
+        await store.saveJob(resumable);
+
+        const { pendingJobs = [] } = await storage.get(["pendingJobs"]);
+        await storage.set({
+          pendingJobs: [
+            ...(pendingJobs as Array<{ jobId: string }>).filter((item) => item.jobId !== resumable.jobId),
+            {
+              jobId: resumable.jobId,
+              videoId,
+              title: resumable.title,
+              url: resumable.url,
+              sourceLang,
+              targetLang,
+              captionType,
+              styleId,
+              createdAt: now
+            }
+          ]
+        });
+        await ensureAlarm();
+        if (payload.isForeground !== false) {
+          setForegroundJob(resumable.jobId);
+        }
+        void runSubtitleJob(resumable.jobId, engineDeps);
+        return { ok: true, jobId: resumable.jobId, status: resumable.status };
       }
     }
 
@@ -156,6 +224,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
       cueHash,
       rawCues,
       chunks: {},
+      playbackPosition,
       status: "queued",
       progress: 0,
       error: null,
@@ -181,6 +250,9 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     ];
     await storage.set({ pendingJobs: nextPending });
     await ensureAlarm();
+    if (payload.isForeground !== false) {
+      setForegroundJob(jobId);
+    }
     void runSubtitleJob(jobId, engineDeps);
 
     return { ok: true, jobId, status: job.status };
@@ -230,7 +302,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
 
   async function getJobStatus(jobId: string) {
     const job = await store.getJob(jobId);
-    if (!job) throw new Error("任务不存在");
+    if (!job) throw new Error(t("errJobNotFound", "任务不存在"));
     await ensureJobRunning(jobId, engineDeps);
     return {
       ok: true,
@@ -247,7 +319,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
 
   async function getPartialSubtitles(jobId: string) {
     const job = await store.getJob(jobId);
-    if (!job) throw new Error("任务不存在");
+    if (!job) throw new Error(t("errJobNotFound", "任务不存在"));
     return {
       ok: true,
       status: job.status,
@@ -258,7 +330,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
 
   async function retrySubtitleJob(payload: { jobId: string; videoId?: string; title?: string }) {
     const job = await store.getJob(payload.jobId);
-    if (!job) throw new Error("任务不存在，请重新生成");
+    if (!job) throw new Error(t("errJobNotFoundRegenerate", "任务不存在，请重新生成"));
     job.status = "queued";
     job.error = null;
     job.updatedAt = Date.now();
@@ -279,12 +351,14 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
       });
     }
     await ensureAlarm();
+    setForegroundJob(job.jobId);
     void runSubtitleJob(job.jobId, engineDeps);
     return { ok: true, jobId: job.jobId, status: job.status };
   }
 
   async function stopSubtitleJob(jobId: string) {
-    if (!jobId) throw new Error("没有正在运行的任务");
+    if (!jobId) throw new Error(t("errNoRunningJob", "没有正在运行的任务"));
+    untrackJob(jobId);
     abortJobOperations(jobId);
     const job = await store.getJob(jobId);
     if (job && job.status !== "completed" && job.status !== "failed") {
@@ -334,7 +408,24 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
     }
   }
 
-  async function handleMessage(message: Record<string, any>) {
+  async function handleTabRemoved(tabId: number) {
+    if (typeof tabId !== "number" || !Number.isFinite(tabId)) return;
+    for (const [jobId, tabs] of [...jobTabs.entries()]) {
+      if (!tabs.delete(tabId)) continue;
+      if (tabs.size > 0) continue;
+      jobTabs.delete(jobId);
+      const job = await store.getJob(jobId);
+      if (
+        job
+        && (job.status === "queued" || job.status === "cleaning" || job.status === "translating" || job.status === "finalizing")
+      ) {
+        await stopSubtitleJob(jobId).catch(() => {});
+      }
+    }
+  }
+
+  async function handleMessage(message: Record<string, any>, sender?: { tab?: { id?: number } }) {
+    const tabId = sender?.tab?.id;
     switch (message?.type) {
       case "OPEN_OPTIONS":
         await openOptionsPage();
@@ -342,20 +433,43 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
       case "CHECK_SUBTITLE_JOBS":
         await checkSubtitleJobs();
         return { ok: true };
-      case "CREATE_SUBTITLE_JOB":
-        return createSubtitleJob(message.payload);
+      case "CREATE_SUBTITLE_JOB": {
+        const result = await createSubtitleJob(message.payload);
+        if (result?.ok && result.jobId) trackJobTab(result.jobId, tabId);
+        return result;
+      }
       case "RESOLVE_SUBTITLE":
         return resolveSubtitle(message.payload);
       case "GET_SAVED_SUBTITLE":
         return getSavedSubtitle(message.videoId);
       case "GET_JOB_STATUS":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return getJobStatus(message.jobId);
       case "GET_PARTIAL_SUBTITLES":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return getPartialSubtitles(message.jobId);
       case "RETRY_SUBTITLE_JOB":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return retrySubtitleJob(message);
       case "STOP_SUBTITLE_JOB":
         return stopSubtitleJob(message.jobId);
+      case "UPDATE_JOB_PLAYBACK_POSITION": {
+        const jobId = String(message.jobId || "");
+        if (jobId) {
+          trackJobTab(jobId, tabId);
+          if (message.foreground !== false) {
+            setForegroundJob(jobId);
+          }
+        }
+        const updated = jobId ? updateJobPlaybackPosition(jobId, Number(message.position)) : false;
+        return { ok: true, updated };
+      }
+      case "SET_FOREGROUND_JOB": {
+        const jobId = String(message.jobId || "");
+        if (jobId) trackJobTab(jobId, tabId);
+        setForegroundJob(jobId || null);
+        return { ok: true };
+      }
       case "GET_LOCAL_STATUS":
         return getLocalStatus();
       case "ENSURE_SESSION":
@@ -420,6 +534,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
       case "DELETE_SUBTITLE_JOB": {
         const jobId = String(message.jobId || "");
         if (jobId) {
+          untrackJob(jobId);
           abortJobOperations(jobId);
           await store.deleteJob(jobId);
           const { pendingJobs = [] } = await storage.get(["pendingJobs"]);
@@ -431,7 +546,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
       }
       case "EXPORT_SUBTITLE_VTT": {
         const item = await store.getSubtitleById(String(message.id || ""));
-        if (!item) throw new Error("未找到该字幕记录");
+        if (!item) throw new Error(t("errSubtitleNotFound", "未找到该字幕记录"));
         const safeTitle = (item.title || item.videoId).replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
         return {
           ok: true,
@@ -452,6 +567,7 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
 
   return {
     handleMessage,
+    handleTabRemoved,
     checkSubtitleJobs,
     createSubtitleJob,
     resolveSubtitle,
@@ -468,8 +584,8 @@ export function createBackgroundController(deps: BackgroundDeps = {}) {
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
   const controller = createBackgroundController();
 
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    controller.handleMessage(message).then(
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    controller.handleMessage(message, sender).then(
       (result) => {
         if (result !== undefined) sendResponse(result);
       },
@@ -484,6 +600,12 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     );
     return Boolean(message?.type);
   });
+
+  if (chrome.tabs?.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      void controller.handleTabRemoved(tabId);
+    });
+  }
 
   if (chrome.alarms?.onAlarm) {
     chrome.alarms.onAlarm.addListener((alarm) => {

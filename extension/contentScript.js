@@ -1,18 +1,33 @@
+function i18n(key, fallback, substitutions) {
+  const msg = typeof chrome !== "undefined" ? chrome.i18n?.getMessage?.(key, substitutions) : "";
+  return msg || fallback;
+}
+
+function defaultTargetLang() {
+  const ui = (typeof chrome !== "undefined" ? chrome.i18n?.getUILanguage?.() : "") || "";
+  if (!ui) return "zh-Hans";
+  const lower = ui.toLowerCase();
+  if (lower.startsWith("zh-hant") || lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-mo")) return "zh-Hant";
+  if (lower.startsWith("zh")) return "zh-Hans";
+  const short = lower.split("-")[0];
+  return ["en", "ja", "ko", "es", "fr", "de", "ru", "pt", "it", "ar"].includes(short) ? short : "en";
+}
+
 const OVERLAY_ID = "yt-ai-subtitle-overlay";
 const OVERLAY_CONTENT_ID = "yt-ai-subtitle-content";
 const OVERLAY_AI_INDICATOR_ID = "yt-ai-subtitle-ai-indicator";
 const DEFAULT_API_BASE = "http://127.0.0.1:3000";
 const DEFAULT_SUBTITLE_STYLE = {
   fontSize: 24,
-  sourceFontSize: 24,
-  backgroundOpacity: 25,
+  sourceFontSize: 20,
+  backgroundOpacity: 80,
   fontWeight: "normal",
   positionPercent: 21,
   positionXPercent: 50,
   showSourceText: true
 };
 const PARTIAL_SUBTITLE_POLL_INTERVAL_MS = 2500;
-const PENDING_TRANSLATION_TEXT = "字幕正在准备中，即将完成";
+const PENDING_TRANSLATION_TEXT = i18n("pendingTranslationText", "字幕正在准备中，即将完成");
 const SUBTITLE_PREPARATION_CACHE_MS = 30 * 1000;
 const PLAYER_BUTTON_ID = "yt-ai-subtitle-control-button";
 const PLAYER_PANEL_ID = "yt-ai-subtitle-control-panel";
@@ -23,6 +38,7 @@ const CAPTIONS_NEEDED = "CAPTIONS_NEEDED";
 const TRANSLATION_SOURCE_ICONS = { macos: "finder", google: "google", openai: "openai", deepseek: "deepseek", gemini: "gemini", claude: "claude", qwen: "qwen", mimo: "mimo" };
 let renderGeneration = 0;
 let partialSubtitlePollTimer = null;
+let partialPlaybackSyncCleanup = null;
 let partialSubtitleJobId = "";
 let partialSubtitleVideoId = "";
 let loadedPartialChunkCount = 0;
@@ -107,7 +123,7 @@ function ensureOverlay() {
     "max-width:min(96%,1960px)",
     "padding:8px 16px 9px",
     "border-radius:8px",
-    "background:rgba(18,28,25,.82)",
+    "background:rgba(18,28,25,.8)",
     "border:1px solid rgba(211,232,222,.32)",
     "box-shadow:0 12px 34px rgba(0,0,0,.34)",
     "color:#f6fff9",
@@ -127,8 +143,8 @@ function ensureOverlay() {
   const aiIndicator = document.createElement("img");
   aiIndicator.id = OVERLAY_AI_INDICATOR_ID;
   aiIndicator.src = chrome.runtime.getURL("icons/ai-sparkle.png");
-  aiIndicator.alt = "AI 翻译";
-  aiIndicator.title = "AI 翻译";
+  aiIndicator.alt = i18n("aiTranslationLabel", "AI 翻译");
+  aiIndicator.title = i18n("aiTranslationLabel", "AI 翻译");
   aiIndicator.hidden = true;
   aiIndicator.style.cssText = [
     "position:absolute",
@@ -143,8 +159,8 @@ function ensureOverlay() {
 
   const dragHandle = document.createElement("button");
   dragHandle.type = "button";
-  dragHandle.setAttribute("aria-label", "拖动字幕位置");
-  dragHandle.title = "拖动字幕位置，双击恢复默认";
+  dragHandle.setAttribute("aria-label", i18n("dragHandleAria", "拖动字幕位置"));
+  dragHandle.title = i18n("dragHandleTitle", "拖动字幕位置，双击恢复默认");
   dragHandle.dataset.role = "subtitle-drag-handle";
   dragHandle.innerHTML = '<svg viewBox="0 0 256 256" aria-hidden="true"><path fill="currentColor" d="M76 92a16 16 0 1 1-16-16 16 16 0 0 1 16 16m52-16a16 16 0 1 0 16 16 16 16 0 0 0-16-16m68 32a16 16 0 1 0-16-16 16 16 0 0 0 16 16M60 148a16 16 0 1 0 16 16 16 16 0 0 0-16-16m68 0a16 16 0 1 0 16 16 16 16 0 0 0-16-16m68 0a16 16 0 1 0 16 16 16 16 0 0 0-16-16"/></svg>';
   dragHandle.style.cssText = [
@@ -427,7 +443,9 @@ function translationSourceIndicator(cueKind) {
   if (cueKind !== "ai" && cueKind !== "machine") return null;
   const provider = translationSourceProviders[cueKind];
   const name = TRANSLATION_SOURCE_ICONS[provider] || (cueKind === "machine" ? "finder" : "");
-  const label = cueKind === "machine" ? (provider === "google" ? "Google 翻译" : "系统翻译") : "AI 翻译";
+  const label = cueKind === "machine"
+    ? (provider === "google" ? i18n("googleTranslationLabel", "Google 翻译") : i18n("systemTranslationLabel", "系统翻译"))
+    : i18n("aiTranslationLabel", "AI 翻译");
   return {
     src: chrome.runtime.getURL(name ? `icons/translation-sources/${name}.svg` : "icons/ai-sparkle.png"),
     label
@@ -751,6 +769,84 @@ async function loadSavedSubtitle(videoId, options = {}) {
   return { ...rendered, status: "completed", accessSource: data.accessSource };
 }
 
+function isDocumentVisible() {
+  return typeof document === "undefined" || document.visibilityState !== "hidden";
+}
+
+function getCurrentPlaybackPosition() {
+  const video = typeof document !== "undefined" ? document.querySelector("video") : null;
+  const time = Number(video?.currentTime);
+  return Number.isFinite(time) && time > 0 ? time : 0;
+}
+
+function attachPartialPlaybackSync(jobId, videoId) {
+  if (typeof partialPlaybackSyncCleanup === "function") {
+    partialPlaybackSyncCleanup();
+    partialPlaybackSyncCleanup = null;
+  }
+  const canSync = () => partialSubtitleJobId === jobId && getVideoId() === videoId && isExtensionContextAlive();
+  const sendPosition = (position) => {
+    if (!canSync()) return;
+    chrome.runtime.sendMessage({
+      type: "UPDATE_JOB_PLAYBACK_POSITION",
+      jobId,
+      position,
+      foreground: isDocumentVisible()
+    }).catch(() => {});
+  };
+  const sendForeground = () => {
+    if (!canSync() || !isDocumentVisible()) return;
+    chrome.runtime.sendMessage({
+      type: "SET_FOREGROUND_JOB",
+      jobId
+    }).catch(() => {});
+  };
+
+  const initialPosition = getCurrentPlaybackPosition();
+  if (isDocumentVisible()) {
+    if (initialPosition > 0) sendPosition(initialPosition);
+    else sendForeground();
+  }
+
+  const cleanups = [];
+  const video = typeof document !== "undefined" ? document.querySelector("video") : null;
+  if (video && typeof video.addEventListener === "function" && typeof video.removeEventListener === "function") {
+    let seekTimer = null;
+    const onSeeked = () => {
+      if (seekTimer) clearTimeout(seekTimer);
+      seekTimer = setTimeout(() => {
+        seekTimer = null;
+        sendPosition(getCurrentPlaybackPosition());
+      }, 150);
+    };
+    const onPlaying = () => sendForeground();
+    video.addEventListener("seeked", onSeeked);
+    video.addEventListener("playing", onPlaying);
+    cleanups.push(() => {
+      if (seekTimer) clearTimeout(seekTimer);
+      seekTimer = null;
+      video.removeEventListener("seeked", onSeeked);
+      video.removeEventListener("playing", onPlaying);
+    });
+  }
+
+  if (typeof document !== "undefined" && typeof document.addEventListener === "function" && typeof document.removeEventListener === "function") {
+    const onVisibilityChange = () => {
+      if (isDocumentVisible()) sendForeground();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    cleanups.push(() => {
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    });
+  }
+
+  if (cleanups.length) {
+    partialPlaybackSyncCleanup = () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  }
+}
+
 function startPartialSubtitlePolling(jobId, videoId = getVideoId(), sourceCues = [], initialMachineCues = []) {
   if (!jobId || !videoId) return;
   if (partialSubtitlePollTimer && partialSubtitleJobId === jobId && partialSubtitleVideoId === videoId) return;
@@ -758,6 +854,7 @@ function startPartialSubtitlePolling(jobId, videoId = getVideoId(), sourceCues =
   partialSubtitleJobId = jobId;
   partialSubtitleVideoId = videoId;
   partialSourceCues = normalizeSourceCues(sourceCues);
+  attachPartialPlaybackSync(jobId, videoId);
   if (Array.isArray(initialMachineCues) && initialMachineCues.length) {
     machinePreviewVideoId = videoId;
     machinePreviewCues = initialMachineCues;
@@ -790,6 +887,10 @@ function startPartialSubtitlePolling(jobId, videoId = getVideoId(), sourceCues =
 }
 
 function stopPartialSubtitlePolling() {
+  if (typeof partialPlaybackSyncCleanup === "function") {
+    partialPlaybackSyncCleanup();
+    partialPlaybackSyncCleanup = null;
+  }
   if (partialSubtitlePollTimer) clearInterval(partialSubtitlePollTimer);
   partialSubtitlePollTimer = null;
   partialSubtitleJobId = "";
@@ -999,11 +1100,11 @@ async function prepareAiSubtitlesForVideo(videoId) {
   }
 
   if (!hasSession) {
-    throw new Error("请先在插件设置中配置 AI 模型。");
+    throw new Error(i18n("statusConfigureAiModel", "请先在插件设置中配置 AI 模型。"));
   }
 
   const video = await collectVideoPayload(videoId);
-  const targetLang = settings.targetLang || "zh-Hans";
+  const targetLang = settings.targetLang || defaultTargetLang();
   const nativeTargetTrack = selectTargetCaptionTrack(video.captionTracks, targetLang);
   const track = nativeTargetTrack || selectCaptionTrack(video.captionTracks, settings.sourceLang || "en", settings.sourceCaptionPriority);
   const rawCues = await fetchCaptionCues(track);
@@ -1063,6 +1164,8 @@ async function generateAiSubtitles(forceRegenerate = false, preparedPayload = nu
     type: "CREATE_SUBTITLE_JOB",
     payload: {
       ...prepared,
+      playbackPosition: getCurrentPlaybackPosition(),
+      isForeground: isDocumentVisible(),
       forceRegenerate,
     }
   });
@@ -1124,7 +1227,7 @@ async function fetchCaptionResponse(url, options = {}) {
 }
 
 function rethrowCaptionTimeout(error) {
-  if (error?.name === "TimeoutError") throw new Error("获取 YouTube 字幕信息超时，请稍后重试。");
+  if (error?.name === "TimeoutError") throw new Error(i18n("errorCaptionFetchTimeout", "获取 YouTube 字幕信息超时，请稍后重试。"));
   throw error;
 }
 
@@ -1136,18 +1239,18 @@ function hasCaptionTracks(player, videoId) {
 function playerCaptionError(player) {
   const status = player?.playabilityStatus?.status;
   if (status === "LOGIN_REQUIRED") {
-    return new Error("YouTube 要求验证当前访问。请在 YouTube 网页确认视频和原生字幕可正常播放，再重试。");
+    return new Error(i18n("errorYoutubeVerification", "YouTube 要求验证当前访问。请在 YouTube 网页确认视频和原生字幕可正常播放，再重试。"));
   }
   if (status && status !== "OK") {
-    return new Error(`YouTube 暂时无法提供此视频的字幕（${status}）。请确认视频可正常播放后重试。`);
+    return new Error(i18n("errorYoutubeUnavailable", `YouTube 暂时无法提供此视频的字幕（${status}）。请确认视频可正常播放后重试。`, [String(status)]));
   }
-  return new Error("YouTube 未返回可用字幕轨道。请先检查播放器中的原生字幕是否可用，再重试。");
+  return new Error(i18n("errorYoutubeNoUsableTrack", "YouTube 未返回可用字幕轨道。请先检查播放器中的原生字幕是否可用，再重试。"));
 }
 
 async function fetchPlayerResponse(videoId) {
   const watchUrl = `https://www.youtube.com/watch?v=${videoId}&hl=en`;
   const watchResponse = await fetchCaptionResponse(watchUrl, { headers: { "Accept-Language": "en-US" } });
-  if (!watchResponse.ok) throw new Error(`YouTube 视频信息获取失败（HTTP ${watchResponse.status}），请稍后重试。`);
+  if (!watchResponse.ok) throw new Error(i18n("errorYoutubeWatchFetchFailed", `YouTube 视频信息获取失败（HTTP ${watchResponse.status}），请稍后重试。`, [String(watchResponse.status)]));
   let html;
   try {
     html = await watchResponse.text();
@@ -1280,11 +1383,11 @@ function isSameTranslationLanguage(sourceLanguage, targetLanguage) {
 }
 
 function sameLanguageMessage(sourceLanguage, targetLanguage) {
-  return `字幕语言 ${sourceLanguage || "-"} 与目标语言 ${targetLanguage || "-"} 相同，无需翻译`;
+  return i18n("statusSameLanguage", `字幕语言 ${sourceLanguage || "-"} 与目标语言 ${targetLanguage || "-"} 相同，无需翻译`, [sourceLanguage || "-", targetLanguage || "-"]);
 }
 
 function nativeTrackMessage(language) {
-  return `已使用视频内置的 ${language || "目标语言"} 字幕，未调用机器翻译或 AI 翻译`;
+  return i18n("statusNativeTrackUsed", `已使用视频内置的 ${language || "目标语言"} 字幕，未调用机器翻译或 AI 翻译`, [language || "-"]);
 }
 
 function observeCaptionRequests() {
@@ -1326,8 +1429,8 @@ function showCaptionGuide(videoId, resume) {
   bubble.id = CAPTION_GUIDE_ID;
   bubble.setAttribute("role", "status");
   bubble.textContent = captionsButtonState() === "on"
-    ? "播放几秒加载字幕，VidLingo 会自动继续"
-    : "点击 CC 开启字幕，VidLingo 会自动继续";
+    ? i18n("guidePlayToLoadCaptions", "播放几秒加载字幕，VidLingo 会自动继续")
+    : i18n("guideClickCcToContinue", "点击 CC 开启字幕，VidLingo 会自动继续");
   const playerRect = player.getBoundingClientRect();
   const buttonRect = button.getBoundingClientRect();
   bubble.style.left = `${buttonRect.left - playerRect.left + buttonRect.width / 2}px`;
@@ -1435,8 +1538,8 @@ function captionsButtonState() {
 
 function captionsNeededError(buttonState) {
   const message = buttonState === "on"
-    ? "YouTube 还没有加载原生字幕。请播放几秒，字幕出现后 VidLingo 会自动继续。"
-    : "YouTube 需要先开启原生字幕：请点击播放器的 CC 按钮，开启后 VidLingo 会自动继续。";
+    ? i18n("errorCcNotLoadedYet", "YouTube 还没有加载原生字幕。请播放几秒，字幕出现后 VidLingo 会自动继续。")
+    : i18n("errorTurnOnCcFirst", "YouTube 需要先开启原生字幕：请点击播放器的 CC 按钮，开启后 VidLingo 会自动继续。");
   return Object.assign(new Error(message), { code: CAPTIONS_NEEDED });
 }
 
@@ -1474,7 +1577,7 @@ function captionRequestUrls(track) {
 }
 
 async function fetchCaptionCues(track, allowSessionWarmup = true) {
-  if (!track) throw new Error("YouTube 未返回可用字幕轨道。");
+  if (!track) throw new Error(i18n("errorNoCaptionTracks", "YouTube 未返回可用字幕轨道。"));
   let lastStatus = 0;
   for (const url of captionRequestUrls(track)) {
     try {
@@ -1494,8 +1597,8 @@ async function fetchCaptionCues(track, allowSessionWarmup = true) {
   // An HTTP error (such as 429) is a different problem, so it keeps its status message.
   const videoId = new URL(track.baseUrl).searchParams.get("v");
   if ((!lastStatus || lastStatus === 200) && !hasCaptionProof(videoId)) throw captionsNeededError(captionsButtonState());
-  const detail = lastStatus && lastStatus !== 200 ? `（HTTP ${lastStatus}）` : "";
-  throw new Error(`已找到字幕轨道，但 YouTube 未返回可用字幕内容${detail}。请先在播放器中开启原生字幕，播放几秒后重试；仍失败时请刷新页面。`);
+  const detail = lastStatus && lastStatus !== 200 ? ` (HTTP ${lastStatus})` : "";
+  throw new Error(i18n("errorCaptionEmptyContent", `已找到字幕轨道，但 YouTube 未返回可用字幕内容${detail}。请先在播放器中开启原生字幕，播放几秒后重试；仍失败时请刷新页面。`, [detail]));
 }
 
 function parseTranscriptXml(xml) {
@@ -1654,14 +1757,14 @@ function ensurePlayerControlStyles() {
     .yt-ai-style-head { min-height: 48px; display: flex; align-items: center; gap: 10px; padding: 0 10px; font-weight: 600; }
     .yt-ai-back { width: 34px; height: 34px; border: 0; border-radius: 50%; background: transparent; color: #fff; cursor: pointer; font-size: 27px; line-height: 1; }
     .yt-ai-back:hover { background: rgba(255,255,255,.1); }
-    .yt-ai-slider-row { display: grid; grid-template-columns: 72px 1fr 48px; align-items: center; gap: 10px; min-height: 62px; padding: 6px 12px; }
+    .yt-ai-slider-row { display: grid; grid-template-columns: minmax(96px, auto) 1fr 48px; align-items: center; gap: 10px; min-height: 62px; padding: 6px 12px; }
     .yt-ai-slider-row input { width: 100%; accent-color: #fff; }
     .yt-ai-slider-value { text-align: right; color: rgba(255,255,255,.9); font-variant-numeric: tabular-nums; }
     .yt-ai-reset-position { width:calc(100% - 24px); min-height:36px; margin:6px 12px 10px; border:1px solid rgba(255,255,255,.16); border-radius:8px; background:rgba(255,255,255,.06); color:#fff; cursor:pointer; font:500 13px/1 "YouTube Sans",Roboto,Arial,sans-serif; }
     .yt-ai-reset-position:hover { background:rgba(255,255,255,.12); }
     .ytp-subtitles-button.yt-ai-cc-highlight { border-radius: 50%; box-shadow: 0 0 0 2px #3ea6ff; animation: yt-ai-cc-pulse 1.4s ease-in-out infinite; }
     @keyframes yt-ai-cc-pulse { 50% { box-shadow: 0 0 0 6px rgba(62,166,255,.35); } }
-    #${CAPTION_GUIDE_ID} { position: absolute; bottom: 60px; z-index: 3001; transform: translateX(-50%); max-width: 280px; padding: 8px 12px; border-radius: 8px; background: rgba(28,28,28,.94); color: #fff; font: 500 13px/1.4 "YouTube Sans",Roboto,Arial,sans-serif; white-space: nowrap; pointer-events: none; }
+    #${CAPTION_GUIDE_ID} { position: absolute; bottom: 60px; z-index: 3001; transform: translateX(-50%); max-width: 320px; padding: 8px 12px; border-radius: 8px; background: rgba(28,28,28,.94); color: #fff; font: 500 13px/1.4 "YouTube Sans",Roboto,Arial,sans-serif; text-align: center; pointer-events: none; }
     #${CAPTION_GUIDE_ID}::after { content: ""; position: absolute; left: 50%; bottom: -6px; transform: translateX(-50%); border: 6px solid transparent; border-bottom: 0; border-top-color: rgba(28,28,28,.94); }
     @media (prefers-reduced-motion: reduce) { .ytp-subtitles-button.yt-ai-cc-highlight { animation: none; } }
     @media (max-width: 640px) {
@@ -1689,51 +1792,51 @@ function createPlayerPanel() {
   panel = document.createElement("section");
   panel.id = PLAYER_PANEL_ID;
   panel.hidden = true;
-  panel.setAttribute("aria-label", "AI 字幕设置");
+  panel.setAttribute("aria-label", i18n("panelAriaLabel", "AI 字幕设置"));
   panel.innerHTML = `
     <div class="yt-ai-panel-page" data-page="main">
       <div class="yt-ai-panel-row">
         <span class="yt-ai-panel-icon"><img src="${chrome.runtime.getURL("icons/icon-32.png")}" alt=""></span>
-        <span class="yt-ai-row-label">生成 AI 字幕</span>
-        <button class="yt-ai-action" data-action="generate">开始翻译</button>
+        <span class="yt-ai-row-label">${i18n("panelGenerateTitle", "生成 AI 字幕")}</span>
+        <button class="yt-ai-action" data-action="generate">${i18n("actionStart", "开始翻译")}</button>
       </div>
-      <div class="yt-ai-panel-status" data-role="status">就绪</div>
+      <div class="yt-ai-panel-status" data-role="status">${i18n("panelStatusReady", "就绪")}</div>
       <label class="yt-ai-panel-row">
         <span class="yt-ai-panel-icon">${panelIcon("translate")}</span>
-        <span class="yt-ai-row-label">自动翻译</span>
+        <span class="yt-ai-row-label">${i18n("panelAutoTranslate", "自动翻译")}</span>
         <span class="yt-ai-switch"><input type="checkbox" data-setting="autoTranslate"><span></span></span>
       </label>
       <label class="yt-ai-panel-row">
         <span class="yt-ai-panel-icon">${panelIcon("captions")}</span>
-        <span class="yt-ai-row-label">原文字幕来源</span>
-        <select class="yt-ai-source-priority" data-setting="sourceCaptionPriority" aria-label="原文字幕来源">
-          <option value="auto">自动生成优先</option>
-          <option value="manual">作者上传优先</option>
+        <span class="yt-ai-row-label">${i18n("panelSourcePriority", "原文字幕来源")}</span>
+        <select class="yt-ai-source-priority" data-setting="sourceCaptionPriority" aria-label="${i18n("panelSourcePriority", "原文字幕来源")}">
+          <option value="auto">${i18n("panelSourcePriorityAuto", "自动生成优先")}</option>
+          <option value="manual">${i18n("panelSourcePriorityManual", "作者上传优先")}</option>
         </select>
       </label>
       <label class="yt-ai-panel-row">
         <span class="yt-ai-panel-icon">${panelIcon("captions")}</span>
-        <span class="yt-ai-row-label">显示原文字幕</span>
+        <span class="yt-ai-row-label">${i18n("panelShowSourceText", "显示原文字幕")}</span>
         <span class="yt-ai-switch"><input type="checkbox" data-setting="showSourceText"><span></span></span>
       </label>
       <div class="yt-ai-panel-row">
         <span class="yt-ai-panel-icon">${panelIcon("bolt")}</span>
-        <span class="yt-ai-row-label">AI 引擎</span>
+        <span class="yt-ai-row-label">${i18n("panelAiEngine", "AI 引擎")}</span>
         <span class="yt-ai-row-value" data-role="engine">-</span>
       </div>
       <button class="yt-ai-panel-row" data-action="style">
         <span class="yt-ai-panel-icon">${panelIcon("text")}</span>
-        <span class="yt-ai-row-label">字幕样式</span>
+        <span class="yt-ai-row-label">${i18n("panelSubtitleStyle", "字幕样式")}</span>
         <span class="yt-ai-row-chevron">›</span>
       </button>
     </div>
     <div class="yt-ai-panel-page" data-page="style" hidden>
-      <div class="yt-ai-style-head"><button class="yt-ai-back" data-action="back" aria-label="返回">‹</button><span>字幕样式</span></div>
-      <label class="yt-ai-slider-row"><span>译文字号</span><input type="range" min="16" max="36" step="1" data-style="fontSize"><span class="yt-ai-slider-value" data-value="fontSize">24px</span></label>
-      <label class="yt-ai-slider-row"><span>原文字号</span><input type="range" min="16" max="36" step="1" data-style="sourceFontSize"><span class="yt-ai-slider-value" data-value="sourceFontSize">24px</span></label>
-      <label class="yt-ai-slider-row"><span>位置</span><input type="range" min="2" max="92" step="1" data-style="positionPercent"><span class="yt-ai-slider-value" data-value="positionPercent">21%</span></label>
-      <label class="yt-ai-slider-row"><span>透明度</span><input type="range" min="15" max="95" step="1" data-style="backgroundOpacity"><span class="yt-ai-slider-value" data-value="backgroundOpacity">25%</span></label>
-      <button class="yt-ai-reset-position" data-action="reset-position" type="button">恢复默认位置</button>
+      <div class="yt-ai-style-head"><button class="yt-ai-back" data-action="back" aria-label="${i18n("panelBackAria", "返回")}">‹</button><span>${i18n("panelSubtitleStyle", "字幕样式")}</span></div>
+      <label class="yt-ai-slider-row"><span>${i18n("styleTranslationSize", "译文字号")}</span><input type="range" min="16" max="36" step="1" data-style="fontSize"><span class="yt-ai-slider-value" data-value="fontSize">24px</span></label>
+      <label class="yt-ai-slider-row"><span>${i18n("styleOriginalSize", "原文字号")}</span><input type="range" min="16" max="36" step="1" data-style="sourceFontSize"><span class="yt-ai-slider-value" data-value="sourceFontSize">20px</span></label>
+      <label class="yt-ai-slider-row"><span>${i18n("stylePosition", "位置")}</span><input type="range" min="2" max="92" step="1" data-style="positionPercent"><span class="yt-ai-slider-value" data-value="positionPercent">21%</span></label>
+      <label class="yt-ai-slider-row"><span>${i18n("styleOpacity", "透明度")}</span><input type="range" min="15" max="95" step="1" data-style="backgroundOpacity"><span class="yt-ai-slider-value" data-value="backgroundOpacity">80%</span></label>
+      <button class="yt-ai-reset-position" data-action="reset-position" type="button">${i18n("styleResetPosition", "恢复默认位置")}</button>
     </div>
   `;
   panel.addEventListener("click", handlePanelClick);
@@ -1763,8 +1866,8 @@ function ensurePlayerControl() {
     button.id = PLAYER_BUTTON_ID;
     button.className = "ytp-button";
     button.type = "button";
-    button.title = "AI 字幕";
-    button.setAttribute("aria-label", "AI 字幕");
+    button.title = i18n("playerButtonLabel", "AI 字幕");
+    button.setAttribute("aria-label", i18n("playerButtonLabel", "AI 字幕"));
     button.setAttribute("aria-expanded", "false");
     const icon = document.createElement("img");
     icon.src = chrome.runtime.getURL("icons/player-icon.png");
@@ -1821,7 +1924,7 @@ async function refreshPlayerPanel() {
     hasSession = Boolean(session?.ok);
   }
   const style = { ...DEFAULT_SUBTITLE_STYLE, ...(settings.subtitleStyle || {}) };
-  panel.querySelector('[data-setting="autoTranslate"]').checked = settings.autoTranslate === true;
+  panel.querySelector('[data-setting="autoTranslate"]').checked = settings.autoTranslate !== false;
   panel.querySelector('[data-setting="sourceCaptionPriority"]').value = settings.sourceCaptionPriority === "manual" ? "manual" : "auto";
   panel.querySelector('[data-setting="showSourceText"]').checked = style.showSourceText !== false;
   panel.querySelector('[data-role="engine"]').textContent = engineDisplayName(settings.aiProvider, settings.aiModel);
@@ -1830,7 +1933,7 @@ async function refreshPlayerPanel() {
   if (localStatus?.ok && localStatus.ai) {
     panel.querySelector('[data-role="engine"]').textContent = localStatus.ai.configured
       ? engineDisplayName(localStatus.ai.provider, localStatus.ai.model)
-      : "未设置";
+      : i18n("panelEngineUnset", "未设置");
   }
 
   if (!canUpdateStatus()) return;
@@ -1838,15 +1941,15 @@ async function refreshPlayerPanel() {
   if (["preparing", "waiting", "working", "fallback", "error", "reload"].includes(panel.querySelector('[data-action="generate"]').dataset.state)) return;
   panelVideoId = videoId;
   if (!videoId) {
-    setPanelState("idle", "请先打开 YouTube 视频");
+    setPanelState("idle", i18n("statusOpenYoutubeVideo", "请先打开 YouTube 视频"));
     return;
   }
   if (!hasSession) {
-    setPanelState("connect", "请先在插件设置中配置 AI 模型");
+    setPanelState("connect", i18n("statusConfigureAiModel", "请先在插件设置中配置 AI 模型"));
     return;
   }
   if (localStatus?.ok && localStatus.ai && !localStatus.ai.configured) {
-    setPanelState("connect", "请先在插件设置中配置 AI 模型");
+    setPanelState("connect", i18n("statusConfigureAiModel", "请先在插件设置中配置 AI 模型"));
     return;
   }
   let preparation;
@@ -1858,7 +1961,7 @@ async function refreshPlayerPanel() {
       setPanelState("waiting", error.message);
       // Leave "waiting" first: refreshing keeps any waiting state as it is.
       showCaptionGuide(videoId, () => {
-        setPanelState("idle", "就绪");
+        setPanelState("idle", i18n("panelStatusReady", "就绪"));
         return refreshPlayerPanel();
       });
       return;
@@ -1872,13 +1975,13 @@ async function refreshPlayerPanel() {
     if (!canUpdateStatus()) return;
     setPanelState("native", rendered.loaded
       ? nativeTrackMessage(preparation.payload.sourceLang)
-      : "已找到目标语言原生字幕，但播放器尚未就绪");
+      : i18n("statusNativeTrackNotReady", "已找到目标语言原生字幕，但播放器尚未就绪"));
     return;
   }
   const pendingJob = pendingJobs.find((job) => job.videoId === videoId) || fallbackJobs.find(job => job.videoId === videoId);
   if (pendingJob) {
     startPartialSubtitlePolling(pendingJob.jobId, videoId, preparation?.payload?.rawCues || []);
-    setPanelState("working", "正在加载字幕任务");
+    setPanelState("working", i18n("statusLoadingTask", "正在加载字幕任务"));
     startPanelJobPolling(pendingJob.jobId, videoId);
     return;
   }
@@ -1888,23 +1991,25 @@ async function refreshPlayerPanel() {
     setPanelState("same-language", sameLanguageMessage(preparation.payload.sourceLang, preparation.payload.targetLang));
     return;
   }
-  setPanelState(loaded?.loaded ? "ready" : "idle", loaded?.loaded ? "AI 字幕已加载" : "就绪");
+  setPanelState(loaded?.loaded ? "ready" : "idle", loaded?.loaded ? i18n("statusAiSubtitlesLoaded", "AI 字幕已加载") : i18n("panelStatusReady", "就绪"));
 }
 
 function engineDisplayName(provider, model) {
   const providerName = String(provider || "").trim();
   const modelName = String(model || "").trim();
-  const names = { deepseek: "DeepSeek", openai: "OpenAI", claude: "Claude", anthropic: "Claude", gemini: "Gemini", google: "Gemini", qwen: "Qwen", moonshot: "Kimi", mimo: "MiMo", custom: "自定义" };
-  return [names[providerName.toLowerCase()] || providerName, modelName].filter(Boolean).join(" · ") || "未设置";
+  const names = { deepseek: "DeepSeek", openai: "OpenAI", claude: "Claude", anthropic: "Claude", gemini: "Gemini", google: "Gemini", qwen: "Qwen", moonshot: "Kimi", mimo: "MiMo", custom: i18n("providerCustom", "自定义") };
+  return [names[providerName.toLowerCase()] || providerName, modelName].filter(Boolean).join(" · ") || i18n("panelEngineUnset", "未设置");
 }
 
 function machineTranslationStatus(preview) {
   const done = Number(preview?.completedCues || 0);
   const total = Number(preview?.totalCues || 0);
-  const progress = total ? `${done}/${total} 条` : `${done} 条`;
-  if (preview?.state === "completed") return `系统翻译已完成 · ${progress}`;
-  if (preview?.state === "waiting") return `系统翻译等待重试 · 已完成 ${progress}`;
-  return `系统翻译中 · 已完成 ${progress}`;
+  const progress = total
+    ? i18n("statusMachineCountTotal", `${done}/${total} 条`, [String(done), String(total)])
+    : i18n("statusMachineCountDone", `${done} 条`, [String(done)]);
+  if (preview?.state === "completed") return i18n("statusMachineCompleted", `系统翻译已完成 · ${progress}`, [progress]);
+  if (preview?.state === "waiting") return i18n("statusMachineWaiting", `系统翻译等待重试 · 已完成 ${progress}`, [progress]);
+  return i18n("statusMachineRunning", `系统翻译中 · 已完成 ${progress}`, [progress]);
 }
 
 function updateMachinePreviewFeedback(preview, videoId) {
@@ -1912,10 +2017,11 @@ function updateMachinePreviewFeedback(preview, videoId) {
   let message = "";
   if (preview.state === "waiting") {
     message = preview.code === "macos_language_not_installed"
-      ? "系统机翻语言包未安装，请在 VidLingo 中下载；安装后自动重试机翻兜底"
-      : "机翻兜底暂不可用，将自动重试";
+      ? i18n("statusMachineLangMissing", "系统机翻语言包未安装，请在 VidLingo 中下载；安装后自动重试机翻兜底")
+      : i18n("statusMachineFallbackRetry", "机翻兜底暂不可用，将自动重试");
   } else if (preview.state === "failed") {
-    message = `${preview.error || "机翻不可用"}；已完成的 AI 字幕保留`;
+    const errText = preview.error || i18n("systemTranslationLabel", "系统翻译");
+    message = i18n("statusMachineUnavailableKept", `${errText}；已完成的 AI 字幕保留`, [errText]);
   }
   machinePreviewFeedback = { videoId, message };
   const status = document.getElementById(PLAYER_PANEL_ID)?.querySelector('[data-role="status"]');
@@ -1927,7 +2033,7 @@ function setPanelState(state, message) {
   // every chrome.* call fails until the page is refreshed. Retrying cannot help.
   if (/Extension context invalidated/i.test(message || "")) {
     state = "reload";
-    message = "VidLingo 已更新，请刷新页面后继续";
+    message = i18n("statusExtensionUpdated", "VidLingo 已更新，请刷新页面后继续");
   }
   panelStateRevision++;
   const panel = document.getElementById(PLAYER_PANEL_ID);
@@ -1935,7 +2041,19 @@ function setPanelState(state, message) {
   if (!panel) return;
   const action = panel.querySelector('[data-action="generate"]');
   const status = panel.querySelector('[data-role="status"]');
-  const labels = { idle: "开始翻译", preparing: "获取字幕中", waiting: "重试", working: "停止任务", fallback: "重试 AI", ready: "重新翻译", native: "原生字幕", connect: "连接应用", reload: "刷新页面", error: "重试", "same-language": "无需翻译" };
+  const labels = {
+    idle: i18n("actionStart", "开始翻译"),
+    preparing: i18n("actionPreparing", "获取字幕中"),
+    waiting: i18n("actionRetry", "重试"),
+    working: i18n("actionStop", "停止任务"),
+    fallback: i18n("actionRetryAi", "重试 AI"),
+    ready: i18n("actionRetranslate", "重新翻译"),
+    native: i18n("actionNative", "原生字幕"),
+    connect: i18n("actionConfigure", "连接应用"),
+    reload: i18n("actionReload", "刷新页面"),
+    error: i18n("actionRetry", "重试"),
+    "same-language": i18n("actionNoTranslationNeeded", "无需翻译")
+  };
   action.textContent = labels[state] || labels.idle;
   action.disabled = state === "preparing" || state === "native" || state === "same-language";
   action.dataset.state = state;
@@ -2001,7 +2119,7 @@ async function handlePanelChange(event) {
     if (event.target.checked) maybeAutoTranslateCurrentVideo();
     else {
       stopPlaybackPreview().catch(()=>{});
-      if (!currentPanelJobId) setPanelState("idle", "自动翻译已关闭");
+      if (!currentPanelJobId) setPanelState("idle", i18n("statusAutoTranslateOff", "自动翻译已关闭"));
     }
     return;
   }
@@ -2073,11 +2191,13 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
   const actionGeneration = ++panelActionGeneration;
   const isCurrentAction = () => getVideoId() === videoId && actionGeneration === panelActionGeneration;
   panelActionInProgress = true;
-  setPanelState("working", automatic ? "已开启自动翻译，正在检查字幕…" : "正在提取视频字幕…");
+  setPanelState("working", automatic
+    ? i18n("statusAutoTranslateChecking", "已开启自动翻译，正在检查字幕…")
+    : i18n("statusExtractingCaptions", "正在提取视频字幕…"));
   try {
     const connection = await chrome.runtime.sendMessage({ type: "ENSURE_SESSION" });
     if (!isCurrentAction()) return;
-    if (!connection?.ok) throw new Error("请先在插件设置中配置 AI 模型。");
+    if (!connection?.ok) throw new Error(i18n("statusConfigureAiModel", "请先在插件设置中配置 AI 模型。"));
     const preparation = preparedPayload
       ? { payload: preparedPayload }
       : await prepareAiSubtitles().catch(async (error) => {
@@ -2086,7 +2206,7 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
       });
     if (!isCurrentAction()) return;
     if (!preparation) {
-      setPanelState("ready", "已加载现有 AI 字幕");
+      setPanelState("ready", i18n("statusLoadedExistingAiSubtitles", "已加载现有 AI 字幕"));
       return;
     }
     if (preparation.payload.usesNativeTargetTrack) {
@@ -2094,7 +2214,7 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
       if (!isCurrentAction()) return;
       setPanelState("native", rendered.loaded
         ? nativeTrackMessage(preparation.payload.sourceLang)
-        : "已找到目标语言原生字幕，但播放器尚未就绪");
+        : i18n("statusNativeTrackNotReady", "已找到目标语言原生字幕，但播放器尚未就绪"));
       return;
     }
     await startPlaybackPreview(preparation.payload);
@@ -2117,18 +2237,18 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
       if (existing?.loaded) {
         await stopPlaybackPreview();
         if (!isCurrentAction()) return;
-        setPanelState("ready", "已加载现有 AI 字幕");
+        setPanelState("ready", i18n("statusLoadedExistingAiSubtitles", "已加载现有 AI 字幕"));
         return;
       }
     }
     const result = await generateAiSubtitles(forceRegenerate, preparation.payload);
     if (!isCurrentAction()) return;
-    if (!result?.ok) throw new Error(result?.error || "创建翻译任务失败");
+    if (!result?.ok) throw new Error(result?.error || i18n("statusCreateJobFailed", "创建翻译任务失败"));
     if (result.nativeTrack) {
       setPanelState("native", nativeTrackMessage(result.sourceLang));
       return;
     }
-    setPanelState("working", "翻译任务已开始");
+    setPanelState("working", i18n("statusJobStarted", "翻译任务已开始"));
     startPanelJobPolling(result.jobId, videoId);
   } catch (error) {
     if (!isCurrentAction()) return;
@@ -2138,8 +2258,8 @@ async function startTranslationFromPlayer(forceRegenerate = false, automatic = f
       showCaptionGuide(videoId, () => startTranslationFromPlayer(forceRegenerate));
       return;
     }
-    const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo|配置\s*AI|API\s*Key/i.test(message);
-    if(playbackPreview&&!needsConnection)setPanelState("working","系统翻译已启动，AI 暂不可用");
+    const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo|配置\s*AI|API\s*Key|API\s*キー|configure an AI/i.test(message);
+    if (playbackPreview && !needsConnection) setPanelState("working", i18n("statusSystemTranslationAiUnavailable", "系统翻译已启动，AI 暂不可用"));
     else setPanelState(needsConnection ? "connect" : "error", message);
   } finally {
     if (actionGeneration === panelActionGeneration) panelActionInProgress = false;
@@ -2151,10 +2271,10 @@ async function retryAiTranslationFromPlayer() {
   const jobId = currentPanelJobId;
   if (!videoId || !jobId || panelActionInProgress) return;
   panelActionInProgress = true;
-  setPanelState("working", "正在继续 AI 翻译…");
+  setPanelState("working", i18n("statusContinuingAiTranslation", "正在继续 AI 翻译…"));
   try {
     const result = await chrome.runtime.sendMessage({ type: "RETRY_SUBTITLE_JOB", jobId, videoId, title: document.title });
-    if (!result?.ok) throw new Error(result?.error || "AI 重试失败");
+    if (!result?.ok) throw new Error(result?.error || i18n("statusAiRetryFailed", "AI 重试失败"));
     if (getVideoId() === videoId) {
       if (typeof startPartialSubtitlePolling === "function") startPartialSubtitlePolling(jobId, videoId);
       startPanelJobPolling(jobId, videoId);
@@ -2172,7 +2292,7 @@ async function stopTranslationFromPlayer() {
   try {
     await stopPlaybackPreview();
     const result = jobId ? await chrome.runtime.sendMessage({ type: "STOP_SUBTITLE_JOB", jobId }) : {ok:true};
-    if (!result?.ok) throw new Error(result?.error || "停止任务失败");
+    if (!result?.ok) throw new Error(result?.error || i18n("statusStopJobFailed", "停止任务失败"));
     // Load the final stored batches once before stopping polling; only fall back to
     // playback preview cues when there was no backend job (or it had no saved cues).
     if (jobId) {
@@ -2190,9 +2310,9 @@ async function stopTranslationFromPlayer() {
     autoTranslationRun++;
     cancelAutoTranslationRetry();
     machinePreviewFeedback = null;
-    setPanelState("idle", "任务已停止，已生成的字幕保留");
+    setPanelState("idle", i18n("statusJobStoppedKept", "任务已停止，已生成的字幕保留"));
   } catch (error) {
-    setPanelState("working", error.message || "停止失败，请重试");
+    setPanelState("working", error.message || i18n("statusStopFailedRetry", "停止失败，请重试"));
   } finally { panelActionInProgress = false; }
 }
 
@@ -2222,20 +2342,20 @@ function startPanelJobPolling(jobId, videoId) {
         const loaded = await loadCompletedJobSubtitles(partial, videoId).catch(() => null);
         if (pollGeneration !== panelJobPollGeneration || getVideoId() !== videoId) return;
         if (!loaded?.loaded) {
-          setPanelState("error", "AI 字幕已生成，但加载失败，正在重试…");
+          setPanelState("error", i18n("statusLoadFailedRetrying", "AI 字幕已生成，但加载失败，正在重试…"));
           return;
         }
         stopPanelJobPolling();
         await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
-        setPanelState("ready", "AI 字幕已生成并加载");
+        setPanelState("ready", i18n("statusAiSubtitlesGeneratedLoaded", "AI 字幕已生成并加载"));
       } else if (job.status === "failed") {
         if (playbackPreview?.videoId === videoId) {
           stopPanelJobPolling({ preserveJobId: true });
           if (typeof stopPartialSubtitlePolling === "function") stopPartialSubtitlePolling();
           const hasAiProgress = Number(job.progress || 0) > 25;
           const baseMessage = hasAiProgress
-            ? "部分 AI 字幕已加载，其余使用系统翻译"
-            : "当前使用系统翻译";
+            ? i18n("statusPartialAiAndSystem", "部分 AI 字幕已加载，其余使用系统翻译")
+            : i18n("statusUsingSystemTranslation", "当前使用系统翻译");
           const reason = job.error ? `（${job.error}）` : "";
           setPanelState("fallback", `${baseMessage}${reason}`);
           return;
@@ -2249,7 +2369,7 @@ function startPanelJobPolling(jobId, videoId) {
             await pollPartialSubtitles(jobId, videoId).catch(() => {});
             setPanelState("ready", machineTranslationStatus(job.machineTranslation));
           } else {
-            setPanelState("error", job.machineTranslation?.error || job.error || "翻译失败，请重试");
+            setPanelState("error", job.machineTranslation?.error || job.error || i18n("statusTranslationFailedRetry", "翻译失败，请重试"));
           }
         }
       } else if (job.status === "cancelled") {
@@ -2259,10 +2379,10 @@ function startPanelJobPolling(jobId, videoId) {
         stopPartialSubtitlePolling();
         await chrome.runtime.sendMessage({ type: "CHECK_SUBTITLE_JOBS" }).catch(() => {});
         currentPanelJobId = "";
-        setPanelState("idle", "任务已停止，已生成的字幕保留");
+        setPanelState("idle", i18n("statusJobStoppedKept", "任务已停止，已生成的字幕保留"));
       } else {
         updateMachinePreviewFeedback(job.machineTranslation, videoId);
-        setPanelState("working", `翻译中 · ${Number(job.progress || 0)}%`);
+        setPanelState("working", i18n("statusTranslatingProgress", `翻译中 · ${Number(job.progress || 0)}%`, [String(Number(job.progress || 0))]));
       }
     } finally {
       inFlight = false;
@@ -2289,15 +2409,17 @@ function cancelAutoTranslationRetry() {
 function scheduleAutoTranslationRetry(error, videoId, runId) {
   if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
   const message = error?.message || String(error);
-  const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo/i.test(message);
+  const needsConnection = /session|401|本机应用|本机连接|连接\s*VidLingo|配置\s*AI|API\s*Key|API\s*キー|configure an AI/i.test(message);
   const retryable = error?.name === "TimeoutError"
-    || /字幕|caption|fetch|network|HTTP|timeout|timed\s*out|超时/i.test(message);
+    || /字幕|caption|subtitle|fetch|network|HTTP|timeout|timed\s*out|超时|タイムアウト/i.test(message);
   if (needsConnection || !retryable || autoTranslationRetryCount >= 3) {
     setPanelState(needsConnection ? "connect" : "error", message);
     return;
   }
   const delayMs = 3000 * (2 ** autoTranslationRetryCount++);
-  setPanelState("waiting", `字幕暂未获取成功，${delayMs / 1000} 秒后自动重试（${autoTranslationRetryCount}/3）`);
+  const seconds = String(delayMs / 1000);
+  const attempt = String(autoTranslationRetryCount);
+  setPanelState("waiting", i18n("statusAutoRetryCountdown", `字幕暂未获取成功，${seconds} 秒后自动重试（${attempt}/3）`, [seconds, attempt]));
   autoTranslationRetryTimer = setTimeout(() => {
     autoTranslationRetryTimer = null;
     if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
@@ -2312,13 +2434,13 @@ async function maybeAutoTranslateCurrentVideo() {
   if (!videoId || autoTranslationVideoId === videoId) return;
   const { settings = {} } = await chrome.storage.local.get(["settings"]);
   if (getVideoId() !== videoId || autoTranslationVideoId === videoId || panelActionInProgress) return;
-  if (settings.autoTranslate !== true) return;
+  if (settings.autoTranslate === false) return;
   const runId = ++autoTranslationRun;
   autoTranslationVideoId = videoId;
   machinePreviewVideoId = "";
   machinePreviewCues = [];
   machinePreviewFeedback = null;
-  setPanelState("preparing", "已开启自动翻译，正在获取字幕…");
+  setPanelState("preparing", i18n("statusAutoTranslateFetching", "已开启自动翻译，正在获取字幕…"));
   let preparation;
   try {
     preparation = await prepareAiSubtitles();
@@ -2327,7 +2449,7 @@ async function maybeAutoTranslateCurrentVideo() {
     if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
     if (saved?.loaded) {
       cancelAutoTranslationRetry();
-      setPanelState("ready", "已加载现有 AI 字幕");
+      setPanelState("ready", i18n("statusLoadedExistingAiSubtitles", "已加载现有 AI 字幕"));
       return;
     }
     if (error?.code === CAPTIONS_NEEDED) {
@@ -2351,7 +2473,7 @@ async function maybeAutoTranslateCurrentVideo() {
       const rendered = await renderSubtitles(preparation.payload.rawCues, videoId, { nativeTrack: true });
       setPanelState("native", rendered.loaded
         ? nativeTrackMessage(preparation.payload.sourceLang)
-        : "已找到目标语言原生字幕，但播放器尚未就绪");
+        : i18n("statusNativeTrackNotReady", "已找到目标语言原生字幕，但播放器尚未就绪"));
       return;
     }
     await startPlaybackPreview(preparation.payload);
@@ -2367,7 +2489,7 @@ async function maybeAutoTranslateCurrentVideo() {
     if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
     if (existing?.loaded) {
       await stopPlaybackPreview();
-      setPanelState("ready", "已加载现有 AI 字幕");
+      setPanelState("ready", i18n("statusLoadedExistingAiSubtitles", "已加载现有 AI 字幕"));
       return;
     }
     if (isSameTranslationLanguage(preparation.payload.sourceLang, preparation.payload.targetLang)) {
@@ -2376,7 +2498,7 @@ async function maybeAutoTranslateCurrentVideo() {
     }
     const video = await waitForVideoElement();
     if (runId !== autoTranslationRun || getVideoId() !== videoId) return;
-    if (!video) throw new Error("播放器尚未就绪，请稍后重试");
+    if (!video) throw new Error(i18n("statusPlayerNotReady", "播放器尚未就绪，请稍后重试"));
     await startTranslationFromPlayer(false, true, preparation.payload);
   } catch (error) {
     if (runId === autoTranslationRun && getVideoId() === videoId) setPanelState("error", error?.message || String(error));
@@ -2400,7 +2522,7 @@ function handlePlayerPageChange() {
     machinePreviewCues = [];
     if (typeof panelActionGeneration === "number") panelActionGeneration += 1;
     panelActionInProgress = false;
-    setPanelState("idle", "就绪");
+    setPanelState("idle", i18n("panelStatusReady", "就绪"));
   }
   try {
     ensurePlayerControl();

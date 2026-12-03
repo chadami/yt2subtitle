@@ -1,10 +1,13 @@
+function t(key, fallback, substitutions) {
+  const msg = typeof chrome !== "undefined" ? chrome.i18n?.getMessage?.(key, substitutions) : "";
+  return msg || fallback;
+}
+
 const PROVIDERS = [
   { id: "deepseek", name: "DeepSeek", icon: "icons/translation-sources/deepseek.svg", defaultModel: "deepseek-chat", defaultBase: "https://api.deepseek.com" },
-  { id: "gemini", name: "Google Gemini", icon: "icons/translation-sources/gemini.svg", defaultModel: "gemini-2.5-flash", defaultBase: "https://generativelanguage.googleapis.com/v1beta" },
+  { id: "gemini", name: "Gemini", icon: "icons/translation-sources/gemini.svg", defaultModel: "gemini-2.5-flash", defaultBase: "https://generativelanguage.googleapis.com/v1beta" },
   { id: "openai", name: "OpenAI", icon: "icons/translation-sources/openai.svg", defaultModel: "gpt-4.1-mini", defaultBase: "https://api.openai.com/v1" },
-  { id: "claude", name: "Anthropic Claude", icon: "icons/translation-sources/claude.svg", defaultModel: "claude-sonnet-4-5", defaultBase: "https://api.anthropic.com/v1" },
-  { id: "qwen", name: "通义千问 Qwen", icon: "icons/translation-sources/qwen.svg", defaultModel: "qwen-plus", defaultBase: "https://dashscope.aliyuncs.com/compatible-mode/v1" },
-  { id: "custom", name: "自定义", icon: "icons/translation-sources/custom.svg", defaultModel: "", defaultBase: "" }
+  { id: "custom", nameKey: "providerCustom", name: "自定义", icon: "icons/translation-sources/custom.svg", defaultModel: "", defaultBase: "" }
 ];
 
 const TARGET_LANGUAGES = [
@@ -49,6 +52,7 @@ const nodes = {
 };
 
 let selectedProvider = "deepseek";
+let providerProfiles = {};
 let historyPollTimer = null;
 const ACTIVE_JOB_STATUSES = new Set(["queued", "cleaning", "translating", "finalizing"]);
 
@@ -61,8 +65,25 @@ function setStatus(text, type = "") {
   nodes.statusMsg.className = type ? `status-msg ${type}` : "status-msg";
 }
 
-function selectProvider(id, resetDefaults = false) {
-  selectedProvider = providerMeta(id).id;
+function captureCurrentProfile() {
+  const baseUrl = nodes.baseUrl.value.trim().replace(/\/+$/, "");
+  const apiKey = nodes.apiKey.value.trim();
+  const model = nodes.model.value.trim();
+  providerProfiles[selectedProvider] = {
+    baseUrl,
+    apiKey,
+    model,
+    ...(selectedProvider === "custom" ? { customProtocol: nodes.customProtocol.value } : {})
+  };
+}
+
+function selectProvider(id, { savePrevious = true } = {}) {
+  const nextId = providerMeta(id).id;
+  if (savePrevious) {
+    captureCurrentProfile();
+    chrome.storage.local.set({ aiProviderConfigs: providerProfiles }).catch(() => {});
+  }
+  selectedProvider = nextId;
   for (const card of nodes.providerGrid.querySelectorAll(".provider-card")) {
     card.classList.toggle("selected", card.dataset.provider === selectedProvider);
   }
@@ -70,17 +91,21 @@ function selectProvider(id, resetDefaults = false) {
   const isCustom = selectedProvider === "custom";
   nodes.customProtocolField.hidden = !isCustom;
   nodes.baseUrl.placeholder = isCustom ? "https://api.example.com/v1" : meta.defaultBase;
-  nodes.model.placeholder = isCustom ? "例如 gpt-4.1-mini" : meta.defaultModel;
-  if (resetDefaults) {
-    const currentModel = nodes.model.value.trim();
-    if (!currentModel || PROVIDERS.some((p) => p.defaultModel && p.defaultModel === currentModel)) {
-      nodes.model.value = meta.defaultModel;
-    }
-    const currentBase = nodes.baseUrl.value.trim().replace(/\/+$/, "");
-    if (!currentBase || PROVIDERS.some((p) => p.defaultBase && p.defaultBase === currentBase)) {
-      nodes.baseUrl.value = meta.defaultBase;
-    }
+  nodes.model.placeholder = isCustom ? t("placeholderCustomModel", "例如 gpt-4.1-mini") : meta.defaultModel;
+
+  const saved = providerProfiles[selectedProvider] || {};
+  nodes.baseUrl.value = saved.baseUrl || meta.defaultBase;
+  nodes.apiKey.value = saved.apiKey || "";
+  nodes.model.value = saved.model || meta.defaultModel;
+  if (isCustom) {
+    nodes.customProtocol.value = ["openai", "gemini", "claude"].includes(saved.customProtocol)
+      ? saved.customProtocol
+      : "openai";
   }
+  nodes.apiKey.type = "password";
+  nodes.toggleKey.textContent = t("btnShow", "显示");
+  setModelSuggestions([]);
+  setStatus("");
 }
 
 function renderProviderGrid() {
@@ -99,10 +124,13 @@ function renderProviderGrid() {
 
     const name = document.createElement("span");
     name.className = "provider-name";
-    name.textContent = item.name;
+    name.textContent = item.nameKey ? t(item.nameKey, item.name) : item.name;
 
     card.append(icon, name);
-    card.addEventListener("click", () => selectProvider(item.id, true));
+    card.addEventListener("click", () => {
+      if (item.id === selectedProvider) return;
+      selectProvider(item.id, { savePrevious: true });
+    });
     nodes.providerGrid.appendChild(card);
   }
 }
@@ -126,17 +154,17 @@ async function ensureCustomOriginPermission(rawBaseUrl) {
   try {
     const parsed = new URL(trimmed);
     if (!["https:", "http:"].includes(parsed.protocol)) {
-      throw new Error("接口地址须以 http:// 或 https:// 开头");
+      throw new Error(t("statusErrBaseUrlProtocol", "接口地址须以 http:// 或 https:// 开头"));
     }
     if (DEFAULT_ORIGINS.has(parsed.origin)) return true;
     originPattern = `${parsed.origin}/*`;
   } catch (error) {
-    throw error instanceof TypeError ? new Error("接口地址格式无效") : error;
+    throw error instanceof TypeError ? new Error(t("statusErrBaseUrlInvalid", "接口地址格式无效")) : error;
   }
   if (!chrome.permissions?.request) return true;
   const granted = await chrome.permissions.request({ origins: [originPattern] });
   if (!granted) {
-    throw new Error(`未授予访问 ${originPattern} 的权限`);
+    throw new Error(t("statusErrOriginPermission", `未授予访问 ${originPattern} 的权限`, [originPattern]));
   }
   return true;
 }
@@ -161,11 +189,11 @@ function setModelSuggestions(models) {
 }
 
 function jobStatusLabel(job) {
-  if (job.status === "queued" || job.status === "cleaning") return "准备中…";
-  if (job.status === "translating") return `翻译中 · ${Number(job.progress || 0)}%`;
-  if (job.status === "finalizing") return "整理字幕…";
-  if (job.status === "failed") return "翻译失败";
-  if (job.status === "cancelled") return "已停止";
+  if (job.status === "queued" || job.status === "cleaning") return t("jobStatusPreparing", "准备中…");
+  if (job.status === "translating") return t("jobStatusTranslating", `翻译中 · ${Number(job.progress || 0)}%`, [String(Number(job.progress || 0))]);
+  if (job.status === "finalizing") return t("jobStatusFinalizing", "整理字幕…");
+  if (job.status === "failed") return t("jobStatusFailed", "翻译失败");
+  if (job.status === "cancelled") return t("jobStatusCancelled", "已停止");
   return job.status;
 }
 
@@ -219,14 +247,14 @@ function renderJobsList(jobs) {
     openLink.href = title.href;
     openLink.target = "_blank";
     openLink.rel = "noopener noreferrer";
-    openLink.textContent = "打开视频";
+    openLink.textContent = t("btnOpenVideo", "打开视频");
     actions.appendChild(openLink);
 
     if (isActive) {
       const stopBtn = document.createElement("button");
       stopBtn.type = "button";
       stopBtn.className = "btn btn-sm btn-danger";
-      stopBtn.textContent = "停止";
+      stopBtn.textContent = t("btnStop", "停止");
       stopBtn.addEventListener("click", async () => {
         stopBtn.disabled = true;
         await chrome.runtime.sendMessage({ type: "STOP_SUBTITLE_JOB", jobId: job.jobId }).catch(() => null);
@@ -237,7 +265,7 @@ function renderJobsList(jobs) {
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "btn btn-sm";
-      retryBtn.textContent = "重试";
+      retryBtn.textContent = t("btnRetry", "重试");
       retryBtn.addEventListener("click", async () => {
         retryBtn.disabled = true;
         await chrome.runtime.sendMessage({ type: "RETRY_SUBTITLE_JOB", jobId: job.jobId, videoId: job.videoId, title: job.title }).catch(() => null);
@@ -247,7 +275,7 @@ function renderJobsList(jobs) {
       const deleteBtn = document.createElement("button");
       deleteBtn.type = "button";
       deleteBtn.className = "btn btn-sm btn-danger";
-      deleteBtn.textContent = "删除";
+      deleteBtn.textContent = t("btnDelete", "删除");
       deleteBtn.addEventListener("click", async () => {
         await chrome.runtime.sendMessage({ type: "DELETE_SUBTITLE_JOB", jobId: job.jobId }).catch(() => null);
         await loadHistory();
@@ -304,7 +332,10 @@ async function loadHistory() {
     const sub = document.createElement("div");
     sub.className = "history-meta tabular";
     const langName = TARGET_LANGUAGES.find((l) => l.id === item.targetLang)?.name || item.targetLang;
-    sub.textContent = `${langName} · ${item.provider} / ${item.model} · ${item.cueCount} 条`;
+    const cueCountLabel = t("historyCueCount", `${item.cueCount} 条`, [String(item.cueCount)]);
+    const provider = PROVIDERS.find((entry) => entry.id === item.provider);
+    const providerName = provider?.nameKey ? t(provider.nameKey, provider.name) : (provider?.name || item.provider);
+    sub.textContent = `${langName} · ${providerName} / ${item.model} · ${cueCountLabel}`;
 
     meta.append(title, sub);
 
@@ -316,12 +347,12 @@ async function loadHistory() {
     openLink.href = title.href;
     openLink.target = "_blank";
     openLink.rel = "noopener noreferrer";
-    openLink.textContent = "打开视频";
+    openLink.textContent = t("btnOpenVideo", "打开视频");
 
     const exportBtn = document.createElement("button");
     exportBtn.type = "button";
-    exportBtn.className = "btn btn-sm";
-    exportBtn.textContent = "导出 VTT";
+    exportBtn.className = "btn btn-sm btn-export";
+    exportBtn.textContent = t("btnExportVtt", "导出 VTT");
     exportBtn.addEventListener("click", async () => {
       const exported = await chrome.runtime.sendMessage({ type: "EXPORT_SUBTITLE_VTT", id: item.id }).catch(() => null);
       if (!exported?.ok) return;
@@ -337,7 +368,7 @@ async function loadHistory() {
     const deleteBtn = document.createElement("button");
     deleteBtn.type = "button";
     deleteBtn.className = "btn btn-sm btn-danger";
-    deleteBtn.textContent = "删除";
+    deleteBtn.textContent = t("btnDelete", "删除");
     deleteBtn.addEventListener("click", async () => {
       await chrome.runtime.sendMessage({ type: "DELETE_SUBTITLE", id: item.id }).catch(() => null);
       await loadHistory();
@@ -350,7 +381,7 @@ async function loadHistory() {
 }
 
 nodes.clearHistory.addEventListener("click", async () => {
-  if (!window.confirm("确定清空所有已翻译字幕及本地缓存？")) return;
+  if (!window.confirm(t("confirmClearHistory", "确定清空所有已翻译字幕及本地缓存？"))) return;
   nodes.clearHistory.disabled = true;
   try {
     await chrome.runtime.sendMessage({ type: "CLEAR_SUBTITLE_HISTORY" });
@@ -363,22 +394,22 @@ nodes.clearHistory.addEventListener("click", async () => {
 nodes.toggleKey.addEventListener("click", () => {
   const hidden = nodes.apiKey.type === "password";
   nodes.apiKey.type = hidden ? "text" : "password";
-  nodes.toggleKey.textContent = hidden ? "隐藏" : "显示";
+  nodes.toggleKey.textContent = hidden ? t("btnHide", "隐藏") : t("btnShow", "显示");
 });
 
 nodes.fetchModels.addEventListener("click", async () => {
-  const apiKey = nodes.apiKey.value.trim();
   const baseUrl = nodes.baseUrl.value.trim().replace(/\/+$/, "");
-  if (!apiKey) {
-    setStatus("请先填写 API Key", "error");
+  const apiKey = nodes.apiKey.value.trim();
+  if (!baseUrl) {
+    setStatus(t("statusErrFillBaseUrlFirst", "请先填写接口地址"), "error");
     return;
   }
-  if (!baseUrl) {
-    setStatus("请先填写接口地址", "error");
+  if (!apiKey) {
+    setStatus(t("statusErrFillApiKeyFirst", "请先填写 API Key"), "error");
     return;
   }
   nodes.fetchModels.disabled = true;
-  setStatus("正在拉取模型列表…");
+  setStatus(t("statusFetchingModels", "正在拉取模型列表…"));
   try {
     await ensureCustomOriginPermission(baseUrl);
     const res = await chrome.runtime.sendMessage({
@@ -388,74 +419,111 @@ nodes.fetchModels.addEventListener("click", async () => {
       apiKey,
       baseUrl
     });
-    if (!res?.ok) throw new Error(res?.error || "拉取模型失败");
+    if (!res?.ok) throw new Error(res?.error || t("statusErrFetchModels", "拉取模型失败"));
     setModelSuggestions(res.models || []);
     if (res.models?.length && !res.models.includes(nodes.model.value.trim())) {
       nodes.model.value = res.models[0];
     }
-    setStatus(`已获取 ${res.models?.length || 0} 个可用模型`, "ok");
+    const count = String(res.models?.length || 0);
+    setStatus(t("statusModelsFetched", `已获取 ${count} 个可用模型`, [count]), "ok");
   } catch (error) {
-    setStatus(error.message || "拉取模型失败", "error");
+    setStatus(error.message || t("statusErrFetchModels", "拉取模型失败"), "error");
   } finally {
     nodes.fetchModels.disabled = false;
   }
 });
 
 nodes.saveConfig.addEventListener("click", async () => {
-  const apiKey = nodes.apiKey.value.trim();
   const baseUrl = nodes.baseUrl.value.trim().replace(/\/+$/, "");
+  const apiKey = nodes.apiKey.value.trim();
   const model = nodes.model.value.trim() || providerMeta(selectedProvider).defaultModel;
   const targetLang = nodes.targetLang.value;
   const customProtocol = selectedProvider === "custom" ? nodes.customProtocol.value : undefined;
 
-  if (!model) {
-    setStatus("请填写模型名称", "error");
+  if (!baseUrl) {
+    setStatus(t("statusErrFillBaseUrl", "请填写接口地址"), "error");
     return;
   }
   if (!apiKey) {
-    setStatus("请填写 API Key", "error");
+    setStatus(t("statusErrFillApiKey", "请填写 API Key"), "error");
     return;
   }
-  if (!baseUrl) {
-    setStatus("请填写接口地址", "error");
+  if (!model) {
+    setStatus(t("statusErrFillModel", "请填写模型名称"), "error");
     return;
   }
   nodes.saveConfig.disabled = true;
   try {
     await ensureCustomOriginPermission(baseUrl);
     const { settings = {} } = await chrome.storage.local.get(["settings"]);
+    providerProfiles[selectedProvider] = {
+      baseUrl,
+      apiKey,
+      model,
+      ...(selectedProvider === "custom" ? { customProtocol } : {})
+    };
     await chrome.storage.local.set({
       aiConfig: { provider: selectedProvider, customProtocol, apiKey, model, baseUrl },
+      aiProviderConfigs: providerProfiles,
       settings: { ...settings, targetLang }
     });
     nodes.model.value = model;
     nodes.baseUrl.value = baseUrl;
-    setStatus("配置已保存", "ok");
+    setStatus(t("statusConfigSaved", "配置已保存"), "ok");
   } catch (error) {
-    setStatus(error.message || "保存失败", "error");
+    setStatus(error.message || t("statusErrSaveFailed", "保存失败"), "error");
   } finally {
     nodes.saveConfig.disabled = false;
   }
 });
 
+function defaultTargetLang() {
+  const ui = (typeof chrome !== "undefined" ? chrome.i18n?.getUILanguage?.() : "") || "";
+  if (!ui) return "zh-Hans";
+  const lower = ui.toLowerCase();
+  if (lower.startsWith("zh-hant") || lower.startsWith("zh-tw") || lower.startsWith("zh-hk") || lower.startsWith("zh-mo")) return "zh-Hant";
+  if (lower.startsWith("zh")) return "zh-Hans";
+  const short = lower.split("-")[0];
+  const matched = TARGET_LANGUAGES.find((l) => l.id === short);
+  return matched ? matched.id : "en";
+}
+
+function applyI18n() {
+  const ui = typeof chrome !== "undefined" ? chrome.i18n?.getUILanguage?.() : "";
+  if (ui) document.documentElement.lang = ui;
+  document.title = t("optionsPageTitle", "VidLingo 设置");
+  for (const el of document.querySelectorAll("[data-i18n]")) {
+    const key = el.getAttribute("data-i18n");
+    if (key) el.textContent = t(key, el.textContent);
+  }
+}
+
 async function init() {
+  applyI18n();
   renderProviderGrid();
   setupTabs();
   populateSelect(nodes.targetLang, TARGET_LANGUAGES);
   nodes.version.textContent = `v${chrome.runtime.getManifest().version}`;
 
-  const { aiConfig = {}, settings = {} } = await chrome.storage.local.get(["aiConfig", "settings"]);
+  const { aiConfig = {}, aiProviderConfigs = {}, settings = {} } = await chrome.storage.local.get([
+    "aiConfig",
+    "aiProviderConfigs",
+    "settings"
+  ]);
+  providerProfiles = aiProviderConfigs && typeof aiProviderConfigs === "object" ? { ...aiProviderConfigs } : {};
   const provider = PROVIDERS.some((p) => p.id === aiConfig.provider) ? aiConfig.provider : "deepseek";
-  selectProvider(provider, false);
-  nodes.customProtocol.value = ["openai", "gemini", "claude"].includes(aiConfig.customProtocol)
-    ? aiConfig.customProtocol
-    : "openai";
-  nodes.apiKey.value = aiConfig.apiKey || "";
-  nodes.baseUrl.value = aiConfig.baseUrl || providerMeta(provider).defaultBase;
-  nodes.model.value = aiConfig.model || providerMeta(provider).defaultModel;
+  if (PROVIDERS.some((p) => p.id === aiConfig.provider) && !providerProfiles[aiConfig.provider]) {
+    providerProfiles[aiConfig.provider] = {
+      baseUrl: aiConfig.baseUrl || "",
+      apiKey: aiConfig.apiKey || "",
+      model: aiConfig.model || "",
+      ...(aiConfig.provider === "custom" ? { customProtocol: aiConfig.customProtocol || "openai" } : {})
+    };
+  }
+  selectProvider(provider, { savePrevious: false });
   nodes.targetLang.value = TARGET_LANGUAGES.some((l) => l.id === settings.targetLang)
     ? settings.targetLang
-    : "zh-Hans";
+    : defaultTargetLang();
 
   await loadHistory();
 }

@@ -36,6 +36,7 @@ export type JobRecord = {
   rawCues: RawCue[];
   cleanCues?: CleanCue[];
   chunks: Record<number, TranslatedCue[]>;
+  playbackPosition?: number;
   status: JobStatus;
   progress: number;
   error: string | null;
@@ -80,6 +81,7 @@ export interface SubtitleStore {
   listJobs(limit?: number): Promise<JobRecord[]>;
   deleteJob(jobId: string): Promise<void>;
   findActiveJob(videoId: string, targetLang: string, cueHash: string): Promise<JobRecord | null>;
+  findResumableJob(videoId: string, targetLang: string, cueHash: string): Promise<JobRecord | null>;
   listIncompleteJobs(): Promise<JobRecord[]>;
 }
 
@@ -88,6 +90,11 @@ const DB_VERSION = 1;
 const SUBTITLES_STORE = "subtitles";
 const JOBS_STORE = "jobs";
 const ACTIVE_STATUSES = new Set<JobStatus>(["queued", "cleaning", "translating", "finalizing"]);
+const RESUMABLE_STATUSES = new Set<JobStatus>(["cancelled", "failed"]);
+
+function hasSavedChunks(job: JobRecord): boolean {
+  return Object.values(job.chunks || {}).some((cues) => Array.isArray(cues) && cues.length > 0);
+}
 
 export function subtitleId(
   videoId: string,
@@ -165,6 +172,18 @@ export function createMemoryStore(): SubtitleStore {
           && job.targetLang === targetLang
           && job.cueHash === cueHash
           && ACTIVE_STATUSES.has(job.status)
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return matches[0] ? structuredClone(matches[0]) : null;
+    },
+    async findResumableJob(videoId, targetLang, cueHash) {
+      const matches = [...jobs.values()]
+        .filter((job) =>
+          job.videoId === videoId
+          && job.targetLang === targetLang
+          && job.cueHash === cueHash
+          && RESUMABLE_STATUSES.has(job.status)
+          && hasSavedChunks(job)
         )
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return matches[0] ? structuredClone(matches[0]) : null;
@@ -334,6 +353,21 @@ export function createIndexedDbStore(): SubtitleStore {
           job.targetLang === targetLang
           && job.cueHash === cueHash
           && ACTIVE_STATUSES.has(job.status)
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+      return matches[0] ?? null;
+    },
+    async findResumableJob(videoId, targetLang, cueHash) {
+      const db = await openDb();
+      const tx = db.transaction(JOBS_STORE, "readonly");
+      const index = tx.objectStore(JOBS_STORE).index("by_video");
+      const items = (await requestToPromise(index.getAll(videoId))) as JobRecord[];
+      const matches = items
+        .filter((job) =>
+          job.targetLang === targetLang
+          && job.cueHash === cueHash
+          && RESUMABLE_STATUSES.has(job.status)
+          && hasSavedChunks(job)
         )
         .sort((a, b) => b.updatedAt - a.updatedAt);
       return matches[0] ?? null;

@@ -12,7 +12,7 @@ const player = { videoDetails: { videoId }, playabilityStatus: { status: 'OK' },
 const response = (body, status = 200) => ({ ok: status >= 200 && status < 300, status, text: async () => typeof body === 'string' ? body : JSON.stringify(body), json: async () => body });
 const html = value => `var ytInitialPlayerResponse = ${JSON.stringify(value)}; "INNERTUBE_API_KEY":"test-key"`;
 function context(fetch, entries = []) {
- const ctx = vm.createContext({ fetch, URL, AbortSignal, recentCaptionRequestUrls: [], performance: { getEntriesByType: () => entries }, document: { querySelector: () => null }, CAPTIONS_NEEDED: 'CAPTIONS_NEEDED', parseTranscriptXml: () => [], warmUpCaptionSession: async () => false });
+ const ctx = vm.createContext({ i18n: (_k, f) => f, fetch, URL, AbortSignal, recentCaptionRequestUrls: [], performance: { getEntriesByType: () => entries }, document: { querySelector: () => null }, CAPTIONS_NEEDED: 'CAPTIONS_NEEDED', parseTranscriptXml: () => [], warmUpCaptionSession: async () => false });
  vm.runInContext(playerCode + cueCode + helpers, ctx);
  return ctx;
 }

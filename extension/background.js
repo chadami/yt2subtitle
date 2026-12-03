@@ -2038,6 +2038,10 @@ var DB_VERSION = 1;
 var SUBTITLES_STORE = "subtitles";
 var JOBS_STORE = "jobs";
 var ACTIVE_STATUSES = /* @__PURE__ */ new Set(["queued", "cleaning", "translating", "finalizing"]);
+var RESUMABLE_STATUSES = /* @__PURE__ */ new Set(["cancelled", "failed"]);
+function hasSavedChunks(job) {
+  return Object.values(job.chunks || {}).some((cues) => Array.isArray(cues) && cues.length > 0);
+}
 function subtitleId(videoId, sourceLang, captionType, targetLang, styleId, cueHash) {
   return `${videoId}:${sourceLang}:${captionType}:${targetLang}:${styleId}:${cueHash}`;
 }
@@ -2093,6 +2097,12 @@ function createMemoryStore() {
     async findActiveJob(videoId, targetLang, cueHash) {
       const matches = [...jobs.values()].filter(
         (job) => job.videoId === videoId && job.targetLang === targetLang && job.cueHash === cueHash && ACTIVE_STATUSES.has(job.status)
+      ).sort((a, b) => b.updatedAt - a.updatedAt);
+      return matches[0] ? structuredClone(matches[0]) : null;
+    },
+    async findResumableJob(videoId, targetLang, cueHash) {
+      const matches = [...jobs.values()].filter(
+        (job) => job.videoId === videoId && job.targetLang === targetLang && job.cueHash === cueHash && RESUMABLE_STATUSES.has(job.status) && hasSavedChunks(job)
       ).sort((a, b) => b.updatedAt - a.updatedAt);
       return matches[0] ? structuredClone(matches[0]) : null;
     },
@@ -2252,6 +2262,16 @@ function createIndexedDbStore() {
       ).sort((a, b) => b.updatedAt - a.updatedAt);
       return matches[0] ?? null;
     },
+    async findResumableJob(videoId, targetLang, cueHash) {
+      const db = await openDb();
+      const tx = db.transaction(JOBS_STORE, "readonly");
+      const index = tx.objectStore(JOBS_STORE).index("by_video");
+      const items = await requestToPromise(index.getAll(videoId));
+      const matches = items.filter(
+        (job) => job.targetLang === targetLang && job.cueHash === cueHash && RESUMABLE_STATUSES.has(job.status) && hasSavedChunks(job)
+      ).sort((a, b) => b.updatedAt - a.updatedAt);
+      return matches[0] ?? null;
+    },
     async listIncompleteJobs() {
       const db = await openDb();
       const tx = db.transaction(JOBS_STORE, "readonly");
@@ -2279,6 +2299,12 @@ async function loadAiConfig(storage = chrome.storage.local) {
   };
 }
 
+// src/i18n.ts
+function t(key, fallback, substitutions) {
+  const msg = typeof chrome !== "undefined" ? chrome.i18n?.getMessage?.(key, substitutions) : "";
+  return msg || fallback;
+}
+
 // src/jobEngine.ts
 var FIRST_REQUEST_CUES = 3;
 var REQUEST_CUES = 12;
@@ -2289,16 +2315,129 @@ var AI_REQUEST_CONCURRENCY = 3;
 var AI_BUDGET_MS = 12e4;
 var JobCancelled = class extends Error {
   constructor() {
-    super("\u4EFB\u52A1\u5DF2\u505C\u6B62");
+    super(t("errJobCancelled", "\u4EFB\u52A1\u5DF2\u505C\u6B62"));
     this.name = "JobCancelled";
   }
 };
 var operations = /* @__PURE__ */ new Map();
 var runningJobs = /* @__PURE__ */ new Set();
+var playbackPositions = /* @__PURE__ */ new Map();
+var foregroundJobId = null;
+function setForegroundJob(jobId) {
+  foregroundJobId = jobId ? String(jobId) : null;
+}
+var GlobalAiPool = class {
+  constructor(maxConcurrency) {
+    this.maxConcurrency = maxConcurrency;
+  }
+  maxConcurrency;
+  inFlight = 0;
+  seqCounter = 0;
+  waiters = [];
+  acquire(jobId, firstUnit, signal) {
+    if (signal.aborted) {
+      return Promise.reject(signal.reason);
+    }
+    if (this.inFlight < this.maxConcurrency) {
+      this.inFlight++;
+      return Promise.resolve(this.makeRelease());
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {
+        jobId,
+        firstUnit,
+        seq: ++this.seqCounter,
+        signal,
+        resolve,
+        reject,
+        onAbort: () => {
+          const idx = this.waiters.indexOf(waiter);
+          if (idx !== -1) this.waiters.splice(idx, 1);
+          reject(signal.reason);
+        }
+      };
+      this.waiters.push(waiter);
+      signal.addEventListener("abort", waiter.onAbort, { once: true });
+    });
+  }
+  makeRelease() {
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.inFlight = Math.max(0, this.inFlight - 1);
+      this.drain();
+    };
+  }
+  compareWaiters(a, b) {
+    const aFg = a.jobId === foregroundJobId ? 0 : 1;
+    const bFg = b.jobId === foregroundJobId ? 0 : 1;
+    if (aFg !== bFg) return aFg - bFg;
+    const aFirst = a.firstUnit ? 0 : 1;
+    const bFirst = b.firstUnit ? 0 : 1;
+    if (aFirst !== bFirst) return aFirst - bFirst;
+    return a.seq - b.seq;
+  }
+  drain() {
+    while (this.inFlight < this.maxConcurrency && this.waiters.length > 0) {
+      let bestIndex = 0;
+      for (let i = 1; i < this.waiters.length; i++) {
+        if (this.compareWaiters(this.waiters[i], this.waiters[bestIndex]) < 0) {
+          bestIndex = i;
+        }
+      }
+      const [waiter] = this.waiters.splice(bestIndex, 1);
+      waiter.signal.removeEventListener("abort", waiter.onAbort);
+      if (waiter.signal.aborted) {
+        waiter.reject(waiter.signal.reason);
+        continue;
+      }
+      this.inFlight++;
+      waiter.resolve(this.makeRelease());
+    }
+  }
+};
+var globalAiPool = new GlobalAiPool(AI_REQUEST_CONCURRENCY);
+function normalizePlaybackPosition(value) {
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : 0;
+}
+function updateJobPlaybackPosition(jobId, position) {
+  if (!runningJobs.has(jobId)) return false;
+  playbackPositions.set(jobId, normalizePlaybackPosition(position));
+  return true;
+}
+function compareUnitsByStart(a, b) {
+  const aStart = a.cues[0]?.start ?? 0;
+  const bStart = b.cues[0]?.start ?? 0;
+  if (aStart !== bStart) return aStart - bStart;
+  return (a.cues[0]?.index ?? 0) - (b.cues[0]?.index ?? 0);
+}
+function pickNextUnitIndex(units, position) {
+  if (!units.length) return -1;
+  let bestForwardIndex = -1;
+  let bestFallbackIndex = 0;
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i];
+    if (compareUnitsByStart(unit, units[bestFallbackIndex]) < 0) {
+      bestFallbackIndex = i;
+    }
+    const unitEnd = unit.cues[unit.cues.length - 1]?.end ?? 0;
+    if (unitEnd >= position) {
+      if (bestForwardIndex === -1 || compareUnitsByStart(unit, units[bestForwardIndex]) < 0) {
+        bestForwardIndex = i;
+      }
+    }
+  }
+  return bestForwardIndex !== -1 ? bestForwardIndex : bestFallbackIndex;
+}
 function abortJobOperations(jobId) {
   for (const controller of operations.get(jobId) || []) {
     controller.abort(new JobCancelled());
   }
+}
+function isJobRunning(jobId) {
+  return runningJobs.has(jobId);
 }
 function hashRawCues(rawCues) {
   const stableCues = rawCues.map((cue) => ({
@@ -2377,9 +2516,12 @@ async function runSubtitleJob(jobId, deps) {
       const job = await store.getJob(jobId);
       if (!job) throw new Error("Job not found");
       if (job.status === "cancelled") throw new JobCancelled();
+      if (!playbackPositions.has(jobId)) {
+        playbackPositions.set(jobId, normalizePlaybackPosition(job.playbackPosition));
+      }
       const aiConfigRecord = await deps.getAiConfig();
       if (!aiConfigRecord.apiKey || !aiConfigRecord.model) {
-        throw new Error("\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u914D\u7F6E AI API Key \u548C\u6A21\u578B\u3002");
+        throw new Error(t("errConfigureApiKeyAndModel", "\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u914D\u7F6E AI API Key \u548C\u6A21\u578B\u3002"));
       }
       const aiConfig = {
         provider: resolveApiProvider(aiConfigRecord.provider, aiConfigRecord.customProtocol),
@@ -2404,16 +2546,47 @@ async function runSubtitleJob(jobId, deps) {
       const units = [];
       let firstUnit;
       const needsFirstResult = !chunkResults.some((cues) => cues.length > 0);
-      chunks.forEach((chunk, chunkIndex) => {
+      const pendingByChunk = chunks.map((chunk, chunkIndex) => {
         const covered = coveredSourceIndexes(chunkResults[chunkIndex]);
         for (const sourceIndex of covered) completedSources.add(sourceIndex);
-        let pending = chunk.filter((cue) => !covered.has(cue.index));
-        if (needsFirstResult && !firstUnit && pending.length) {
-          firstUnit = { chunkIndex, cues: pending.slice(0, FIRST_REQUEST_CUES) };
-          pending = pending.slice(FIRST_REQUEST_CUES);
-        }
-        units.push(...requestUnits(chunkIndex, pending));
+        return chunk.filter((cue) => !covered.has(cue.index));
       });
+      if (needsFirstResult) {
+        const anchorPosition = playbackPositions.get(jobId) ?? normalizePlaybackPosition(job.playbackPosition);
+        let anchorChunkIndex = -1;
+        let anchorCueOffset = 0;
+        for (let chunkIndex = 0; chunkIndex < pendingByChunk.length; chunkIndex++) {
+          const pending = pendingByChunk[chunkIndex];
+          const offset = pending.findIndex((cue) => cue.end >= anchorPosition);
+          if (offset !== -1) {
+            anchorChunkIndex = chunkIndex;
+            anchorCueOffset = offset;
+            break;
+          }
+          if (anchorChunkIndex === -1 && pending.length > 0) {
+            anchorChunkIndex = chunkIndex;
+            anchorCueOffset = 0;
+          }
+        }
+        pendingByChunk.forEach((pending, chunkIndex) => {
+          if (chunkIndex === anchorChunkIndex && pending.length) {
+            const before = pending.slice(0, anchorCueOffset);
+            if (before.length) units.push(...requestUnits(chunkIndex, before));
+            firstUnit = {
+              chunkIndex,
+              cues: pending.slice(anchorCueOffset, anchorCueOffset + FIRST_REQUEST_CUES)
+            };
+            const after = pending.slice(anchorCueOffset + FIRST_REQUEST_CUES);
+            if (after.length) units.push(...requestUnits(chunkIndex, after));
+          } else if (pending.length) {
+            units.push(...requestUnits(chunkIndex, pending));
+          }
+        });
+      } else {
+        pendingByChunk.forEach((pending, chunkIndex) => {
+          if (pending.length) units.push(...requestUnits(chunkIndex, pending));
+        });
+      }
       const positionByIndex = new Map(cleanCues.map((cue, position) => [cue.index, position]));
       const cleanCueByIndex = new Map(cleanCues.map((cue) => [cue.index, cue]));
       const pool = new AbortController();
@@ -2451,12 +2624,46 @@ async function runSubtitleJob(jobId, deps) {
         job.updatedAt = Date.now();
         await store.saveJob(job);
       }
-      if (firstUnit) await runUnit(firstUnit, true);
+      let firstRelease = null;
+      if (firstUnit) {
+        firstRelease = await globalAiPool.acquire(jobId, true, poolSignal);
+        try {
+          await runUnit(firstUnit, true);
+        } catch (error) {
+          firstRelease();
+          firstRelease = null;
+          throw error;
+        }
+        if (!units.length || poolSignal.aborted) {
+          firstRelease();
+          firstRelease = null;
+        }
+      }
       let failure;
-      await Promise.all(
-        Array.from({ length: Math.min(AI_REQUEST_CONCURRENCY, units.length) }, async () => {
-          while (units.length && !poolSignal.aborted) {
-            const unit = units.shift();
+      const workerCount = Math.min(AI_REQUEST_CONCURRENCY, units.length);
+      const workerPromises = Array.from({ length: workerCount }, () => {
+        let slotPromise = globalAiPool.acquire(jobId, false, poolSignal);
+        return (async () => {
+          while (slotPromise && !poolSignal.aborted) {
+            let release;
+            try {
+              release = await slotPromise;
+            } catch {
+              return;
+            }
+            slotPromise = null;
+            if (poolSignal.aborted || !units.length) {
+              release();
+              return;
+            }
+            const position = playbackPositions.get(jobId) ?? normalizePlaybackPosition(job.playbackPosition);
+            const nextIndex = pickNextUnitIndex(units, position);
+            if (nextIndex < 0) {
+              release();
+              return;
+            }
+            const [unit] = units.splice(nextIndex, 1);
+            let splitRetry = false;
             try {
               await runUnit(unit, false);
             } catch (error) {
@@ -2466,17 +2673,28 @@ async function runSubtitleJob(jobId, deps) {
                   { chunkIndex: unit.chunkIndex, cues: unit.cues.slice(0, midpoint) },
                   { chunkIndex: unit.chunkIndex, cues: unit.cues.slice(midpoint) }
                 );
-                continue;
+                splitRetry = true;
+              } else {
+                if (failure === void 0) {
+                  failure = error;
+                  pool.abort(error);
+                }
+                release();
+                return;
               }
-              if (failure === void 0) {
-                failure = error;
-                pool.abort(error);
-              }
-              return;
             }
+            if ((units.length > 0 || splitRetry) && !poolSignal.aborted) {
+              slotPromise = globalAiPool.acquire(jobId, false, poolSignal);
+            }
+            release();
           }
-        })
-      );
+        })();
+      });
+      if (firstRelease) {
+        firstRelease();
+        firstRelease = null;
+      }
+      await Promise.all(workerPromises);
       if (failure !== void 0) throw failure;
       jobSignal.throwIfAborted();
       job.status = "finalizing";
@@ -2544,6 +2762,8 @@ async function runSubtitleJob(jobId, deps) {
     return existing;
   } finally {
     runningJobs.delete(jobId);
+    playbackPositions.delete(jobId);
+    if (foregroundJobId === jobId) foregroundJobId = null;
   }
 }
 async function ensureJobRunning(jobId, deps) {
@@ -2580,7 +2800,21 @@ function createBackgroundController(deps = {}) {
   const openOptionsPage = deps.openOptionsPage || (async () => {
     await chrome.runtime.openOptionsPage();
   });
+  const jobTabs = /* @__PURE__ */ new Map();
+  function trackJobTab(jobId, tabId) {
+    if (!jobId || typeof tabId !== "number" || !Number.isFinite(tabId)) return;
+    let tabs = jobTabs.get(jobId);
+    if (!tabs) {
+      tabs = /* @__PURE__ */ new Set();
+      jobTabs.set(jobId, tabs);
+    }
+    tabs.add(tabId);
+  }
+  function untrackJob(jobId) {
+    if (jobId) jobTabs.delete(jobId);
+  }
   async function onJobResolved(job) {
+    untrackJob(job.jobId);
     const { pendingJobs = [] } = await storage.get(["pendingJobs"]);
     const remaining = pendingJobs.filter((item) => item.jobId !== job.jobId);
     if (remaining.length !== pendingJobs.length) {
@@ -2589,15 +2823,15 @@ function createBackgroundController(deps = {}) {
     if (job.status === "completed") {
       await notify(
         `subtitle-ready-${job.jobId}`,
-        "Subtitles ready",
-        job.title || "Your translated subtitles are ready."
+        t("notifySubtitlesReadyTitle", "Subtitles ready"),
+        job.title || t("notifySubtitlesReadyBody", "Your translated subtitles are ready.")
       ).catch(() => {
       });
     } else if (job.status === "failed") {
       await notify(
         `subtitle-failed-${job.jobId}`,
-        "AI subtitle generation failed",
-        job.error || job.title || "Subtitle generation did not complete."
+        t("notifySubtitlesFailedTitle", "AI subtitle generation failed"),
+        job.error || job.title || t("notifySubtitlesFailedBody", "Subtitle generation did not complete.")
       ).catch(() => {
       });
     }
@@ -2628,14 +2862,15 @@ function createBackgroundController(deps = {}) {
   async function createSubtitleJob(payload) {
     const ai = await loadAiConfig(storage);
     if (!ai.apiKey || !ai.model) {
-      throw new Error("\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u914D\u7F6E AI API Key \u548C\u6A21\u578B\u3002");
+      throw new Error(t("errConfigureApiKeyAndModel", "\u8BF7\u5148\u5728\u63D2\u4EF6\u8BBE\u7F6E\u4E2D\u914D\u7F6E AI API Key \u548C\u6A21\u578B\u3002"));
     }
     const videoId = payload.videoId || payload.video?.videoId;
-    if (!videoId) throw new Error("\u7F3A\u5C11\u89C6\u9891 ID");
+    if (!videoId) throw new Error(t("errMissingVideoId", "\u7F3A\u5C11\u89C6\u9891 ID"));
     const sourceLang = payload.sourceLang || "en";
     const targetLang = payload.targetLang || "zh-Hans";
     const captionType = payload.captionType === "auto" ? "auto" : "manual";
     const styleId = payload.styleId || "accurate";
+    const playbackPosition = normalizePlaybackPosition(payload.playbackPosition);
     const rawCues = Array.isArray(payload.rawCues) ? payload.rawCues : [];
     const cueHash = hashRawCues(rawCues);
     if (payload.forceRegenerate === true) {
@@ -2643,8 +2878,50 @@ function createBackgroundController(deps = {}) {
     } else {
       const existingActive = await store.findActiveJob(videoId, targetLang, cueHash);
       if (existingActive) {
+        if (payload.isForeground !== false) {
+          setForegroundJob(existingActive.jobId);
+        }
+        if (isJobRunning(existingActive.jobId)) {
+          updateJobPlaybackPosition(existingActive.jobId, playbackPosition);
+        } else if (playbackPosition > 0) {
+          existingActive.playbackPosition = playbackPosition;
+          existingActive.updatedAt = Date.now();
+          await store.saveJob(existingActive);
+        }
         void ensureJobRunning(existingActive.jobId, engineDeps);
         return { ok: true, jobId: existingActive.jobId, status: existingActive.status };
+      }
+      const resumable = await store.findResumableJob(videoId, targetLang, cueHash);
+      if (resumable) {
+        const now2 = Date.now();
+        resumable.status = "queued";
+        resumable.error = null;
+        resumable.playbackPosition = playbackPosition;
+        resumable.updatedAt = now2;
+        await store.saveJob(resumable);
+        const { pendingJobs: pendingJobs2 = [] } = await storage.get(["pendingJobs"]);
+        await storage.set({
+          pendingJobs: [
+            ...pendingJobs2.filter((item) => item.jobId !== resumable.jobId),
+            {
+              jobId: resumable.jobId,
+              videoId,
+              title: resumable.title,
+              url: resumable.url,
+              sourceLang,
+              targetLang,
+              captionType,
+              styleId,
+              createdAt: now2
+            }
+          ]
+        });
+        await ensureAlarm();
+        if (payload.isForeground !== false) {
+          setForegroundJob(resumable.jobId);
+        }
+        void runSubtitleJob(resumable.jobId, engineDeps);
+        return { ok: true, jobId: resumable.jobId, status: resumable.status };
       }
     }
     const now = Date.now();
@@ -2663,6 +2940,7 @@ function createBackgroundController(deps = {}) {
       cueHash,
       rawCues,
       chunks: {},
+      playbackPosition,
       status: "queued",
       progress: 0,
       error: null,
@@ -2687,6 +2965,9 @@ function createBackgroundController(deps = {}) {
     ];
     await storage.set({ pendingJobs: nextPending });
     await ensureAlarm();
+    if (payload.isForeground !== false) {
+      setForegroundJob(jobId);
+    }
     void runSubtitleJob(jobId, engineDeps);
     return { ok: true, jobId, status: job.status };
   }
@@ -2725,7 +3006,7 @@ function createBackgroundController(deps = {}) {
   }
   async function getJobStatus(jobId) {
     const job = await store.getJob(jobId);
-    if (!job) throw new Error("\u4EFB\u52A1\u4E0D\u5B58\u5728");
+    if (!job) throw new Error(t("errJobNotFound", "\u4EFB\u52A1\u4E0D\u5B58\u5728"));
     await ensureJobRunning(jobId, engineDeps);
     return {
       ok: true,
@@ -2741,7 +3022,7 @@ function createBackgroundController(deps = {}) {
   }
   async function getPartialSubtitles(jobId) {
     const job = await store.getJob(jobId);
-    if (!job) throw new Error("\u4EFB\u52A1\u4E0D\u5B58\u5728");
+    if (!job) throw new Error(t("errJobNotFound", "\u4EFB\u52A1\u4E0D\u5B58\u5728"));
     return {
       ok: true,
       status: job.status,
@@ -2751,7 +3032,7 @@ function createBackgroundController(deps = {}) {
   }
   async function retrySubtitleJob(payload) {
     const job = await store.getJob(payload.jobId);
-    if (!job) throw new Error("\u4EFB\u52A1\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210");
+    if (!job) throw new Error(t("errJobNotFoundRegenerate", "\u4EFB\u52A1\u4E0D\u5B58\u5728\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210"));
     job.status = "queued";
     job.error = null;
     job.updatedAt = Date.now();
@@ -2771,11 +3052,13 @@ function createBackgroundController(deps = {}) {
       });
     }
     await ensureAlarm();
+    setForegroundJob(job.jobId);
     void runSubtitleJob(job.jobId, engineDeps);
     return { ok: true, jobId: job.jobId, status: job.status };
   }
   async function stopSubtitleJob(jobId) {
-    if (!jobId) throw new Error("\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u4EFB\u52A1");
+    if (!jobId) throw new Error(t("errNoRunningJob", "\u6CA1\u6709\u6B63\u5728\u8FD0\u884C\u7684\u4EFB\u52A1"));
+    untrackJob(jobId);
     abortJobOperations(jobId);
     const job = await store.getJob(jobId);
     if (job && job.status !== "completed" && job.status !== "failed") {
@@ -2820,7 +3103,21 @@ function createBackgroundController(deps = {}) {
       if (stillPending.length) await ensureAlarm();
     }
   }
-  async function handleMessage(message) {
+  async function handleTabRemoved(tabId) {
+    if (typeof tabId !== "number" || !Number.isFinite(tabId)) return;
+    for (const [jobId, tabs] of [...jobTabs.entries()]) {
+      if (!tabs.delete(tabId)) continue;
+      if (tabs.size > 0) continue;
+      jobTabs.delete(jobId);
+      const job = await store.getJob(jobId);
+      if (job && (job.status === "queued" || job.status === "cleaning" || job.status === "translating" || job.status === "finalizing")) {
+        await stopSubtitleJob(jobId).catch(() => {
+        });
+      }
+    }
+  }
+  async function handleMessage(message, sender) {
+    const tabId = sender?.tab?.id;
     switch (message?.type) {
       case "OPEN_OPTIONS":
         await openOptionsPage();
@@ -2828,20 +3125,43 @@ function createBackgroundController(deps = {}) {
       case "CHECK_SUBTITLE_JOBS":
         await checkSubtitleJobs();
         return { ok: true };
-      case "CREATE_SUBTITLE_JOB":
-        return createSubtitleJob(message.payload);
+      case "CREATE_SUBTITLE_JOB": {
+        const result = await createSubtitleJob(message.payload);
+        if (result?.ok && result.jobId) trackJobTab(result.jobId, tabId);
+        return result;
+      }
       case "RESOLVE_SUBTITLE":
         return resolveSubtitle(message.payload);
       case "GET_SAVED_SUBTITLE":
         return getSavedSubtitle(message.videoId);
       case "GET_JOB_STATUS":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return getJobStatus(message.jobId);
       case "GET_PARTIAL_SUBTITLES":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return getPartialSubtitles(message.jobId);
       case "RETRY_SUBTITLE_JOB":
+        if (message.jobId) trackJobTab(String(message.jobId), tabId);
         return retrySubtitleJob(message);
       case "STOP_SUBTITLE_JOB":
         return stopSubtitleJob(message.jobId);
+      case "UPDATE_JOB_PLAYBACK_POSITION": {
+        const jobId = String(message.jobId || "");
+        if (jobId) {
+          trackJobTab(jobId, tabId);
+          if (message.foreground !== false) {
+            setForegroundJob(jobId);
+          }
+        }
+        const updated = jobId ? updateJobPlaybackPosition(jobId, Number(message.position)) : false;
+        return { ok: true, updated };
+      }
+      case "SET_FOREGROUND_JOB": {
+        const jobId = String(message.jobId || "");
+        if (jobId) trackJobTab(jobId, tabId);
+        setForegroundJob(jobId || null);
+        return { ok: true };
+      }
       case "GET_LOCAL_STATUS":
         return getLocalStatus();
       case "ENSURE_SESSION":
@@ -2903,6 +3223,7 @@ function createBackgroundController(deps = {}) {
       case "DELETE_SUBTITLE_JOB": {
         const jobId = String(message.jobId || "");
         if (jobId) {
+          untrackJob(jobId);
           abortJobOperations(jobId);
           await store.deleteJob(jobId);
           const { pendingJobs = [] } = await storage.get(["pendingJobs"]);
@@ -2914,7 +3235,7 @@ function createBackgroundController(deps = {}) {
       }
       case "EXPORT_SUBTITLE_VTT": {
         const item = await store.getSubtitleById(String(message.id || ""));
-        if (!item) throw new Error("\u672A\u627E\u5230\u8BE5\u5B57\u5E55\u8BB0\u5F55");
+        if (!item) throw new Error(t("errSubtitleNotFound", "\u672A\u627E\u5230\u8BE5\u5B57\u5E55\u8BB0\u5F55"));
         const safeTitle = (item.title || item.videoId).replace(/[\\/:*?"<>|]/g, "_").slice(0, 80);
         return {
           ok: true,
@@ -2934,6 +3255,7 @@ function createBackgroundController(deps = {}) {
   }
   return {
     handleMessage,
+    handleTabRemoved,
     checkSubtitleJobs,
     createSubtitleJob,
     resolveSubtitle,
@@ -2948,8 +3270,8 @@ function createBackgroundController(deps = {}) {
 }
 if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
   const controller = createBackgroundController();
-  chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    controller.handleMessage(message).then(
+  chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    controller.handleMessage(message, sender).then(
       (result) => {
         if (result !== void 0) sendResponse(result);
       },
@@ -2964,6 +3286,11 @@ if (typeof chrome !== "undefined" && chrome.runtime?.onMessage) {
     );
     return Boolean(message?.type);
   });
+  if (chrome.tabs?.onRemoved) {
+    chrome.tabs.onRemoved.addListener((tabId) => {
+      void controller.handleTabRemoved(tabId);
+    });
+  }
   if (chrome.alarms?.onAlarm) {
     chrome.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === JOB_ALARM_NAME) {

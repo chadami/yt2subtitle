@@ -10,6 +10,7 @@ test('working player action is an enabled stop button', () => {
   const status = { dataset: {} };
   const panel = { querySelector: selector => selector.includes('generate') ? action : status };
   const context = vm.createContext({
+    i18n: (_k, f) => f,
     document: { getElementById: id => id === 'panel' ? panel : {setAttribute(){}} },
     PLAYER_PANEL_ID:'panel',PLAYER_BUTTON_ID:'button',machinePreviewFeedback:null,getVideoId:()=> 'v',panelStateRevision:0
   });
@@ -57,7 +58,7 @@ test('a newly streamed machine cue updates the overlay within an existing batch'
 });
 
 test('system translation status reports progress and completion without an AI failure banner', () => {
-  const context=vm.createContext({});
+  const context=vm.createContext({i18n: (_k, f) => f});
   vm.runInContext(extract('function machineTranslationStatus(', 'function updateMachinePreviewFeedback('),context);
   assert.equal(vm.runInContext('machineTranslationStatus({state:"running",completedCues:70,totalCues:1392})',context),'系统翻译中 · 已完成 70/1392 条');
   assert.equal(vm.runInContext('machineTranslationStatus({state:"completed",completedCues:1392,totalCues:1392})',context),'系统翻译已完成 · 1392/1392 条');
@@ -100,6 +101,7 @@ test('an invalidated extension context asks for a page refresh instead of a retr
   const status = { dataset: {} };
   const panel = { querySelector: selector => selector.includes('generate') ? action : status };
   const context = vm.createContext({
+    i18n: (_k, f) => f,
     document: { getElementById: id => id === 'panel' ? panel : {setAttribute(){}} },
     PLAYER_PANEL_ID:'panel',PLAYER_BUTTON_ID:'button',machinePreviewFeedback:null,getVideoId:()=> 'v',panelStateRevision:0
   });
@@ -121,6 +123,7 @@ test('failed job with active playback fallback stops polling, keeps jobId, and s
     const states = [];
     let partialStopped = false;
     const context = vm.createContext({
+      i18n: (_k, f) => f,
       playbackPreview: { videoId: 'v' },
       currentPanelJobId: '',
       panelJobPollGeneration: 0,

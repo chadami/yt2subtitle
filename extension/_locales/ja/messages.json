@@ -1,0 +1,500 @@
+{
+  "extDescription": {
+    "message": "ご自身の AI API キーで、自然で読みやすい YouTube 字幕を作成します。"
+  },
+  "popupGuide": {
+    "message": "使い方ガイド"
+  },
+  "popupProviderHeading": {
+    "message": "AI プロバイダー"
+  },
+  "popupChecking": {
+    "message": "確認中…"
+  },
+  "popupConfiguredBadge": {
+    "message": "設定済み"
+  },
+  "popupUnconfiguredBadge": {
+    "message": "未設定"
+  },
+  "popupConfigureProvider": {
+    "message": "AI プロバイダーを設定"
+  },
+  "popupUnconfigured": {
+    "message": "設定すると字幕を翻訳できます"
+  },
+  "popupGoToSettings": {
+    "message": "設定を開く"
+  },
+  "popupSettings": {
+    "message": "設定"
+  },
+  "optionsPageTitle": {
+    "message": "VidLingo 設定"
+  },
+  "navAiEngine": {
+    "message": "AI 翻訳エンジン"
+  },
+  "navTranslatedSubtitles": {
+    "message": "翻訳済み字幕"
+  },
+  "sectionProvider": {
+    "message": "プロバイダー"
+  },
+  "providerCustom": {
+    "message": "カスタム"
+  },
+  "providerQwen": {
+    "message": "Qwen"
+  },
+  "labelApiProtocol": {
+    "message": "API プロトコル"
+  },
+  "protocolOpenaiCompatible": {
+    "message": "OpenAI 互換"
+  },
+  "labelBaseUrl": {
+    "message": "ベース URL"
+  },
+  "labelApiKey": {
+    "message": "API キー"
+  },
+  "btnShow": {
+    "message": "表示"
+  },
+  "btnHide": {
+    "message": "非表示"
+  },
+  "apiKeyPrivacyNote": {
+    "message": "API キーはブラウザのローカルにのみ保存され、サーバーへ送信されません。"
+  },
+  "labelModel": {
+    "message": "モデル"
+  },
+  "placeholderCustomModel": {
+    "message": "例: gpt-4.1-mini"
+  },
+  "btnFetchModels": {
+    "message": "モデル取得"
+  },
+  "labelTargetLanguage": {
+    "message": "翻訳先の言語"
+  },
+  "btnSaveConfig": {
+    "message": "保存"
+  },
+  "btnClearAll": {
+    "message": "すべて削除"
+  },
+  "historyEmpty": {
+    "message": "保存された字幕はありません"
+  },
+  "confirmClearHistory": {
+    "message": "保存された字幕とローカルキャッシュをすべて削除しますか？"
+  },
+  "btnOpenVideo": {
+    "message": "動画を開く"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnRetry": {
+    "message": "再試行"
+  },
+  "btnDelete": {
+    "message": "削除"
+  },
+  "btnExportVtt": {
+    "message": "VTT 出力"
+  },
+  "historyCueCount": {
+    "message": "$COUNT$ 件",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "jobStatusPreparing": {
+    "message": "準備中…"
+  },
+  "jobStatusTranslating": {
+    "message": "翻訳中 · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "jobStatusFinalizing": {
+    "message": "仕上げ中…"
+  },
+  "jobStatusFailed": {
+    "message": "失敗"
+  },
+  "jobStatusCancelled": {
+    "message": "停止済み"
+  },
+  "statusErrBaseUrlProtocol": {
+    "message": "ベース URL は http:// または https:// で始まる必要があります"
+  },
+  "statusErrBaseUrlInvalid": {
+    "message": "ベース URL の形式が無効です"
+  },
+  "statusErrOriginPermission": {
+    "message": "$ORIGIN$ へのアクセス権限が許可されませんでした",
+    "placeholders": {
+      "origin": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrlFirst": {
+    "message": "先にベース URL を入力してください"
+  },
+  "statusErrFillApiKeyFirst": {
+    "message": "先に API キーを入力してください"
+  },
+  "statusFetchingModels": {
+    "message": "モデル一覧を取得中…"
+  },
+  "statusErrFetchModels": {
+    "message": "モデルの取得に失敗しました"
+  },
+  "statusModelsFetched": {
+    "message": "$COUNT$ 件のモデルを取得しました",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrl": {
+    "message": "ベース URL を入力してください"
+  },
+  "statusErrFillApiKey": {
+    "message": "API キーを入力してください"
+  },
+  "statusErrFillModel": {
+    "message": "モデル名を入力してください"
+  },
+  "statusConfigSaved": {
+    "message": "設定を保存しました"
+  },
+  "statusErrSaveFailed": {
+    "message": "保存に失敗しました"
+  },
+  "pendingTranslationText": {
+    "message": "字幕を準備しています…"
+  },
+  "aiTranslationLabel": {
+    "message": "AI 翻訳"
+  },
+  "googleTranslationLabel": {
+    "message": "Google 翻訳"
+  },
+  "systemTranslationLabel": {
+    "message": "システム翻訳"
+  },
+  "dragHandleAria": {
+    "message": "字幕の位置をドラッグ"
+  },
+  "dragHandleTitle": {
+    "message": "ドラッグして移動、ダブルクリックでリセット"
+  },
+  "playerButtonLabel": {
+    "message": "AI 字幕"
+  },
+  "panelAriaLabel": {
+    "message": "AI 字幕設定"
+  },
+  "panelGenerateTitle": {
+    "message": "AI 字幕を生成"
+  },
+  "panelStatusReady": {
+    "message": "準備完了"
+  },
+  "panelAutoTranslate": {
+    "message": "自動翻訳"
+  },
+  "panelSourcePriority": {
+    "message": "元字幕の優先順位"
+  },
+  "panelSourcePriorityAuto": {
+    "message": "自動生成を優先"
+  },
+  "panelSourcePriorityManual": {
+    "message": "投稿者字幕を優先"
+  },
+  "panelShowSourceText": {
+    "message": "原文を表示"
+  },
+  "panelAiEngine": {
+    "message": "AI エンジン"
+  },
+  "panelEngineUnset": {
+    "message": "未設定"
+  },
+  "panelSubtitleStyle": {
+    "message": "字幕スタイル"
+  },
+  "panelBackAria": {
+    "message": "戻る"
+  },
+  "styleTranslationSize": {
+    "message": "訳文サイズ"
+  },
+  "styleOriginalSize": {
+    "message": "原文サイズ"
+  },
+  "stylePosition": {
+    "message": "位置"
+  },
+  "styleOpacity": {
+    "message": "不透明度"
+  },
+  "styleResetPosition": {
+    "message": "位置をリセット"
+  },
+  "actionStart": {
+    "message": "翻訳開始"
+  },
+  "actionPreparing": {
+    "message": "字幕取得中"
+  },
+  "actionRetry": {
+    "message": "再試行"
+  },
+  "actionStop": {
+    "message": "停止"
+  },
+  "actionRetryAi": {
+    "message": "AI 再試行"
+  },
+  "actionRetranslate": {
+    "message": "再翻訳"
+  },
+  "actionNative": {
+    "message": "元の字幕"
+  },
+  "actionConfigure": {
+    "message": "設定を開く"
+  },
+  "actionReload": {
+    "message": "再読み込み"
+  },
+  "actionNoTranslationNeeded": {
+    "message": "翻訳不要"
+  },
+  "statusOpenYoutubeVideo": {
+    "message": "先に YouTube 動画を開いてください"
+  },
+  "statusConfigureAiModel": {
+    "message": "拡張機能の設定で AI モデルを設定してください"
+  },
+  "statusNativeTrackNotReady": {
+    "message": "対象言語の字幕が見つかりました。プレーヤーの準備待ちです"
+  },
+  "statusLoadingTask": {
+    "message": "翻訳タスクを読み込み中"
+  },
+  "statusAiSubtitlesLoaded": {
+    "message": "AI 字幕を読み込みました"
+  },
+  "statusExtensionUpdated": {
+    "message": "VidLingo が更新されました。ページを再読み込みしてください"
+  },
+  "statusAutoTranslateOff": {
+    "message": "自動翻訳はオフです"
+  },
+  "statusAutoTranslateChecking": {
+    "message": "自動翻訳が有効です。字幕を確認中…"
+  },
+  "statusExtractingCaptions": {
+    "message": "動画の字幕を取得中…"
+  },
+  "statusLoadedExistingAiSubtitles": {
+    "message": "保存済みの AI 字幕を読み込みました"
+  },
+  "statusCreateJobFailed": {
+    "message": "翻訳タスクの開始に失敗しました"
+  },
+  "statusJobStarted": {
+    "message": "翻訳を開始しました"
+  },
+  "statusSystemTranslationAiUnavailable": {
+    "message": "システム翻訳を使用中（AI 利用不可）"
+  },
+  "statusContinuingAiTranslation": {
+    "message": "AI 翻訳を再開中…"
+  },
+  "statusAiRetryFailed": {
+    "message": "AI の再試行に失敗しました"
+  },
+  "statusStopJobFailed": {
+    "message": "タスクの停止に失敗しました"
+  },
+  "statusJobStoppedKept": {
+    "message": "停止しました。生成済みの字幕は保持されます"
+  },
+  "statusStopFailedRetry": {
+    "message": "停止に失敗しました。再試行してください"
+  },
+  "statusLoadFailedRetrying": {
+    "message": "AI 字幕を生成しましたが読み込みに失敗しました。再試行中…"
+  },
+  "statusAiSubtitlesGeneratedLoaded": {
+    "message": "AI 字幕を生成して読み込みました"
+  },
+  "statusPartialAiAndSystem": {
+    "message": "一部の AI 字幕を読み込み、残りはシステム翻訳を使用中"
+  },
+  "statusUsingSystemTranslation": {
+    "message": "システム翻訳を使用中"
+  },
+  "statusTranslationFailedRetry": {
+    "message": "翻訳に失敗しました。再試行してください"
+  },
+  "statusTranslatingProgress": {
+    "message": "翻訳中 · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusAutoRetryCountdown": {
+    "message": "字幕を取得できませんでした。$SECONDS$ 秒後に再試行（$ATTEMPT$/3）",
+    "placeholders": {
+      "seconds": { "content": "$1" },
+      "attempt": { "content": "$2" }
+    }
+  },
+  "statusAutoTranslateFetching": {
+    "message": "自動翻訳が有効です。字幕を取得中…"
+  },
+  "statusPlayerNotReady": {
+    "message": "プレーヤーの準備ができていません。再試行してください"
+  },
+  "statusSameLanguage": {
+    "message": "元の言語 ($SOURCE$) と翻訳先 ($TARGET$) が同じため翻訳不要です",
+    "placeholders": {
+      "source": { "content": "$1" },
+      "target": { "content": "$2" }
+    }
+  },
+  "statusNativeTrackUsed": {
+    "message": "動画内蔵の $LANG$ 字幕を使用しています",
+    "placeholders": {
+      "lang": { "content": "$1" }
+    }
+  },
+  "guidePlayToLoadCaptions": {
+    "message": "数秒再生して字幕を読み込むと、VidLingo が自動で続行します"
+  },
+  "guideClickCcToContinue": {
+    "message": "CC ボタンで字幕をオンにすると、VidLingo が自動で続行します"
+  },
+  "errorCcNotLoadedYet": {
+    "message": "YouTube がまだ字幕を読み込んでいません。数秒再生すると自動で続行します。"
+  },
+  "errorTurnOnCcFirst": {
+    "message": "先に YouTube の CC ボタンで字幕をオンにしてください。"
+  },
+  "errorNoCaptionTracks": {
+    "message": "利用可能な字幕トラックが見つかりませんでした。"
+  },
+  "errorCaptionFetchTimeout": {
+    "message": "YouTube 字幕の取得がタイムアウトしました。再試行してください。"
+  },
+  "errorYoutubeVerification": {
+    "message": "YouTube の確認が必要です。動画が正常に再生できることを確認して再試行してください。"
+  },
+  "errorYoutubeUnavailable": {
+    "message": "YouTube 字幕が一時的に利用できません（$STATUS$）。再生を確認して再試行してください。",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorYoutubeNoUsableTrack": {
+    "message": "利用可能な字幕トラックがありません。プレーヤーの字幕を確認して再試行してください。"
+  },
+  "errorYoutubeWatchFetchFailed": {
+    "message": "YouTube 動画情報の取得に失敗しました（HTTP $STATUS$）。再試行してください。",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorCaptionEmptyContent": {
+    "message": "字幕トラックは見つかりましたが内容が空でした$DETAIL$。CC をオンにして数秒再生してから再試行してください。",
+    "placeholders": {
+      "detail": { "content": "$1" }
+    }
+  },
+  "statusMachineCompleted": {
+    "message": "システム翻訳が完了しました · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineWaiting": {
+    "message": "システム翻訳待機中 · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineRunning": {
+    "message": "システム翻訳中 · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineCountTotal": {
+    "message": "$DONE$/$TOTAL$ 件",
+    "placeholders": {
+      "done": { "content": "$1" },
+      "total": { "content": "$2" }
+    }
+  },
+  "statusMachineCountDone": {
+    "message": "$DONE$ 件",
+    "placeholders": {
+      "done": { "content": "$1" }
+    }
+  },
+  "statusMachineLangMissing": {
+    "message": "システム翻訳の言語パックが未インストールです"
+  },
+  "statusMachineFallbackRetry": {
+    "message": "システム翻訳が一時利用できません。自動再試行します"
+  },
+  "statusMachineUnavailableKept": {
+    "message": "$ERROR$；完了済みの AI 字幕は保持されます",
+    "placeholders": {
+      "error": { "content": "$1" }
+    }
+  },
+  "notifySubtitlesReadyTitle": {
+    "message": "字幕の準備ができました"
+  },
+  "notifySubtitlesReadyBody": {
+    "message": "翻訳字幕が生成されました。"
+  },
+  "notifySubtitlesFailedTitle": {
+    "message": "AI 字幕の生成に失敗しました"
+  },
+  "notifySubtitlesFailedBody": {
+    "message": "字幕の生成を完了できませんでした。"
+  },
+  "errConfigureApiKeyAndModel": {
+    "message": "先に拡張機能の設定で AI API キーとモデルを設定してください。"
+  },
+  "errMissingVideoId": {
+    "message": "動画 ID がありません"
+  },
+  "errJobNotFound": {
+    "message": "タスクが見つかりません"
+  },
+  "errJobNotFoundRegenerate": {
+    "message": "タスクが見つかりません。再生成してください"
+  },
+  "errNoRunningJob": {
+    "message": "実行中のタスクはありません"
+  },
+  "errSubtitleNotFound": {
+    "message": "字幕レコードが見つかりません"
+  },
+  "errJobCancelled": {
+    "message": "タスクが停止されました"
+  }
+}

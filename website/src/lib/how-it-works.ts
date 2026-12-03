@@ -213,11 +213,11 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
       },
       {
         number: "03",
-        title: "先出开头，再三路并行",
-        lead: "VidLingo 先单独快翻最前面的 3 句让画面秒出字幕，再把其余内容分批 3 路并行推进。",
+        title: "从当前位置抢跑，全局三路前台优先",
+        lead: "VidLingo 先从你当前播放位置快翻 3 句让画面秒出字幕，再通过全局 3 路并发池优先推进前台标签页。",
         points: [
-          "前 3 句抢跑：任务启动几秒内就能看到首批中文字幕，不用等整部视频翻完。",
-          "三路并行：剩余字幕按每批最多 12 句（约 1400 字）切块，同时开 3 条通道边翻边存。",
+          "当前位置抢跑：不管是刚开视频还是中途续播，都会先翻你正在看的 3 句并往后推进，最后自动回补前半段；拖动进度条也会立即切换优先级。",
+          "全局 3 路并发 + 前台优先：同时打开多个视频标签页时共享全局 3 并发上限，正在观看的标签页始终优先获得请求槽位，避免触发限流。",
           "超时自愈：若某批超过 2 分钟未返回，自动一分为二重试，避免长视频中途卡死。",
         ],
       },
@@ -292,9 +292,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
     faqsHeading: "常见问题",
     faqs: [
       {
-        question: "刚点翻译为什么前几秒就有字幕，后面还在慢慢出来？",
+        question: "刚点翻译为什么几秒就有字幕，拖动进度条也能跟上？",
         answer:
-          "VidLingo 会在任务开始时先把最前面 3 句单独快翻并立刻上屏，同时开启 3 条通道并行翻译剩余批次（每批最多 12 句），每翻好一批就往画面里追加一批，所以不用等整部视频翻完就能看。",
+          "VidLingo 会先从你当前播放时间点抢跑翻译 3 句并立刻上屏，同时通过全局 3 路并发池（前台标签页优先）按每批最多 12 句继续往后翻译；拖动进度条时，后续批次也会自动切到新位置优先处理。",
       },
       {
         question: "为什么中文字幕的语序有时和英文原话顺序不一样？",
@@ -307,9 +307,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
           "插件以约 20 个中文字为参考节奏（标点处可放宽到 24 字），优先在完整语义处断开，并保护英文专有名词不被劈开；同时设定了 0.65 秒的最短停留底线，过短的片段会自动合并防闪屏。",
       },
       {
-        question: "翻好的字幕存在哪？关掉网页再打开还要重翻吗？",
+        question: "翻好的字幕存在哪？看到一半关掉标签页会白翻吗？",
         answer:
-          "翻好的字幕会连同英文原文一起保存在当前浏览器的本地空间里，并与原文字幕指纹绑定。只要原文字幕没变，下次打开同一个视频会 0 秒直接读取本地存档，不用重翻。",
+          "已翻译的分片和最终成品都会连同英文原文保存在当前浏览器的本地空间里，并与原文字幕指纹绑定。如果翻译到一半关掉标签页，插件会自动停止请求以节省额度，但已翻好的部分会保留下来，下次再打开同一个视频时直接显示并从断点继续翻译。",
       },
     ],
     cta: {
@@ -451,11 +451,11 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
       },
       {
         number: "03",
-        title: "First 3 cues fast, then 3 parallel lanes",
-        lead: "VidLingo translates the opening 3 cues in a dedicated fast request, then processes the rest across 3 concurrent lanes.",
+        title: "Start at playback position, 3-lane foreground pool",
+        lead: "VidLingo fast-translates 3 cues from where you are watching first, then shares a global 3-request pool that prioritizes the active tab.",
         points: [
-          "Opening fast-start: the first 3 cues hit the screen in seconds while the rest of the video is still translating.",
-          "Parallel batching: remaining cues are grouped into batches of up to 12 cues (1,400 characters) across 3 lanes and saved incrementally.",
+          "Playback-first start: whether starting fresh or resuming mid-video, the 3 cues at your current timestamp run first, moving forward before backfilling earlier cues—and seeking updates priority immediately.",
+          "Global 3-lane pool + foreground priority: multiple open video tabs share a 3-request concurrency cap, and the visible tab always gets slots first to avoid rate limits.",
           "Timeout self-healing: if a batch exceeds 2 minutes, VidLingo automatically splits it in half and retries.",
         ],
       },
@@ -530,9 +530,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
     faqsHeading: "Frequently asked questions",
     faqs: [
       {
-        question: "Why do the first subtitles appear in seconds while the rest keep loading?",
+        question: "Why do subtitles appear in seconds even if I jump to the middle of a video?",
         answer:
-          "VidLingo sends the first 3 cues in a priority request so playback can start immediately, while 3 parallel lanes translate the remaining 12-cue batches and append them as they finish.",
+          "VidLingo fast-translates 3 cues starting at your current playback position first, then schedules 12-cue batches forward through a shared 3-lane pool (prioritizing the active tab) before backfilling earlier cues. Seeking also reprioritizes the queue right away.",
       },
       {
         question: "Why does VidLingo sometimes reorder clauses compared to the English audio?",
@@ -545,9 +545,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
           "Display segments target comfortable reading lengths (~20 Chinese characters, up to 24 at punctuation), keep brand names intact, and merge any segment whose estimated duration falls below 0.65 seconds.",
       },
       {
-        question: "Where are translated subtitles stored?",
+        question: "Where are subtitles stored, and what happens if I close a tab mid-translation?",
         answer:
-          "Completed subtitles and their source text are saved locally in your browser and keyed by a source-caption fingerprint, so reopening the video loads instantly without re-translating.",
+          "Both completed subtitles and partially translated batches are saved locally in your browser under a source-caption fingerprint. Closing a tab immediately stops remaining requests to save tokens, while keeping translated chunks so reopening the video resumes right where it left off.",
       },
     ],
     cta: {
@@ -689,12 +689,12 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
       },
       {
         number: "03",
-        title: "最初の 3 文を先行翻訳＋3 並列処理",
-        lead: "冒頭 3 文を最優先で翻訳して即座に表示し、残りを 3 レーン並列で進めます。",
+        title: "再生位置から先行翻訳＋グローバル 3 並列（アクティブタブ優先）",
+        lead: "現在の再生位置の 3 文を最優先で翻訳して即座に表示し、残りをアクティブタブ優先のグローバル 3 並列プールで進めます。",
         points: [
-          "最初の 3 文だけを先に送信するため、数秒以内に最初の翻訳字幕が表示されます。",
-          "残りは最大 12 文（約 1,400 文字）ごとのバッチに分け、3 並列で順次保存・反映します。",
-          "1 バッチが 2 分を超えた場合は自動で半分に分割して再試行します。",
+          "再生位置優先スタート：途中から再生しても現在位置の 3 文から先に翻訳して後半を進め、前半は後から自動補完します。シーク時にも即座に優先順を切り替えます。",
+          "グローバル 3 並列＋アクティブタブ優先：複数タブで同時に開いても全体で最大 3 リクエストに抑えつつ、見ているタブへ優先的に割り当ててレート制限を防ぎます。",
+          "タイムアウト自動回復：1 バッチが 2 分を超えた場合は自動で半分に分割して再試行します。",
         ],
       },
       {
@@ -749,9 +749,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
     faqsHeading: "よくある質問",
     faqs: [
       {
-        question: "なぜ最初の数秒で字幕が出始め、残りが後から続くのですか？",
+        question: "動画の途中から見始めても数秒で字幕が出るのはなぜですか？",
         answer:
-          "冒頭 3 文を最優先で翻訳してすぐ画面に出し、その間に残りの 12 文単位のバッチを 3 並列で翻訳して順次追加しているためです。",
+          "現在の再生位置にある 3 文を最優先で翻訳してすぐ画面に出し、その後はアクティブタブ優先のグローバル 3 並列プールで 12 文単位のバッチを後方へ進め、最後に前半を補完するためです。シークした際も優先順が即座に切り替わります。",
       },
       {
         question: "元の英語と語順が入れ替わることがあるのはなぜですか？",
@@ -764,9 +764,9 @@ export const howItWorksCopy: Record<Locale, HowItWorksContent> = {
           "文字数に応じて表示時間を配分し、推定表示時間が 0.65 秒を下回る断片は隣の字幕と結合してちらつきを防いでいます。",
       },
       {
-        question: "翻訳した字幕はどこに保存されますか？",
+        question: "字幕の保存先と、翻訳途中でタブを閉じたときの動作はどうなりますか？",
         answer:
-          "元字幕のフィンガープリントと紐づけてブラウザのローカル領域に保存されるため、同じ動画をもう一度開くと待ち時間なしで表示されます。",
+          "完了した字幕も途中のバッチも、元字幕のフィンガープリントに紐づけてブラウザのローカル領域に保存されます。途中でタブを閉じると残りのリクエストを自動停止してトークン消費を抑えつつ、翻訳済み部分は保持されるため、再び開いたときは続きから再開できます。",
       },
     ],
     cta: {

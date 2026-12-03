@@ -3,29 +3,148 @@
   <head>
     <meta charset="utf-8" />
     <style>
-      :root { color-scheme: light; --ink: #18181b; --muted: #8c8c94; --line: #e4e4e7; --bg: #fff; }
+      :root {
+        color-scheme: light;
+        --ink: #1d2430;
+        --muted: #576375;
+        --line: #e4e8ef;
+        --bg: #f7f8fa;
+        --font: "PingFang SC", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif;
+      }
+
       * { box-sizing: border-box; }
       [hidden] { display: none !important; }
-      body { width: 340px; margin: 0; background: var(--bg); color: var(--ink); font-family: "PingFang SC", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif; -webkit-font-smoothing: antialiased; }
-      main { display: flex; flex-direction: column; gap: 16px; padding: 20px; }
-      .header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-      .brand { display: flex; align-items: center; gap: 9px; min-width: 0; }
-      .brand img { width: 26px; height: 26px; border-radius: 7px; display: block; flex: none; }
-      .brand span { font-size: 16px; font-weight: 500; letter-spacing: -0.2px; color: var(--ink); line-height: 1; }
-      .guide-link { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 13px; font-weight: 400; line-height: 1; text-decoration: none; flex: none; transition: color 0.15s ease; }
+
+      body {
+        width: 340px;
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: var(--font);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      main {
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+        padding: 14px 16px 16px;
+        box-shadow: inset 0 0 0 1px var(--line);
+      }
+
+      .header, .brand, .card-head, .card-body {
+        display: flex;
+        align-items: center;
+      }
+
+      .header {
+        min-height: 32px;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
+      .brand { gap: 8px; }
+      .brand img { width: 24px; height: 24px; border-radius: 6px; }
+      .brand span { font-size: 17px; font-weight: 700; line-height: 22px; }
+
+      .guide-link {
+        display: inline-flex;
+        align-items: center;
+        min-height: 32px;
+        gap: 4px;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 500;
+        line-height: 17px;
+        text-decoration: none;
+      }
+
+      .guide-link svg { flex: none; }
       .guide-link:hover { color: var(--ink); }
-      .guide-link:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 4px; }
-      .card { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--bg); }
-      .card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 20px; }
-      .card-title { font-size: 13.5px; font-weight: 600; color: var(--ink); line-height: 1.3; }
-      .provider-logo { width: 18px; height: 18px; object-fit: contain; display: block; flex: none; filter: brightness(0); opacity: 0.88; }
-      .card-body { display: flex; align-items: center; gap: 8px; min-width: 0; }
-      .status-icon { width: 18px; height: 18px; flex: none; color: var(--ink); display: block; }
-      .status-plug { width: 17px; height: 17px; flex: none; display: block; filter: brightness(0); }
-      .card-text { font-size: 13.5px; font-weight: 400; color: var(--ink); line-height: 1.45; overflow-wrap: anywhere; }
-      button { display: flex; align-items: center; justify-content: center; width: 100%; height: 42px; padding: 0 16px; border: 0; border-radius: 10px; background: #09090b; color: #fff; font: 500 14px/1 "PingFang SC", -apple-system, BlinkMacSystemFont, "Microsoft YaHei", sans-serif; cursor: pointer; transition: background-color 0.15s ease; }
-      button:hover { background: #27272a; }
-      button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+
+      .card {
+        --ribbon-tint: #8499e2;
+        --badge-bg: #f1f4fc;
+        --badge-line: #dde4f5;
+        display: flex;
+        flex-direction: column;
+        min-height: 96px;
+        gap: 8px;
+        padding: 12px;
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        background: #fff;
+      }
+
+      .card.configured,
+      .card.unconfigured {
+        background:
+          linear-gradient(90deg, white 42%, transparent 87%),
+          repeating-radial-gradient(ellipse at 92% 150%, transparent 0 11px, color-mix(in srgb, var(--ribbon-tint) 13%, transparent) 13px, transparent 16px 18px),
+          radial-gradient(ellipse at 100% 100%, color-mix(in srgb, var(--ribbon-tint) 12%, white), white 70%);
+      }
+
+      .card.unconfigured {
+        --ribbon-tint: #eaa771;
+        --badge-bg: #fff6ef;
+        --badge-line: #efdfd0;
+      }
+
+      .card-head { justify-content: space-between; gap: 8px; min-height: 22px; }
+      .card-title { font: 600 13px/18px var(--font); }
+
+      .status-badge {
+        min-height: 20px;
+        padding: 1px 7px;
+        border: 1px solid var(--badge-line);
+        border-radius: 11px;
+        background: linear-gradient(110deg, var(--badge-bg), #ffffff 54%, var(--badge-bg));
+        color: #485164;
+        font: 500 12px/16px var(--font);
+      }
+
+      .card-body { min-height: 40px; gap: 8px; }
+      .provider-logo, .status-plug { width: 22px; height: 22px; flex: none; }
+      .provider-logo { object-fit: contain; filter: brightness(0); }
+      .provider-logo[src$="/deepseek.svg"] {
+        filter: brightness(0) saturate(100%) invert(35%) sepia(89%) saturate(3635%) hue-rotate(224deg) brightness(103%);
+      }
+
+      .status-plug {
+        background: #b64825;
+        mask: url("icons/popup-plugs.svg") center / contain no-repeat;
+      }
+
+      .card-copy { min-width: 0; overflow-wrap: anywhere; }
+      .card-name { font: 600 14px/19px var(--font); }
+
+      .card-detail {
+        margin-top: 2px;
+        color: var(--muted);
+        font: 12px/17px var(--font);
+      }
+
+      .configured .card-detail { font: 500 11px/15px var(--font); }
+
+      button {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        min-height: 42px;
+        padding: 0 16px;
+        border: 0;
+        border-radius: 10px;
+        background:
+          radial-gradient(ellipse at 21% -10%, #8197bf50, transparent 58%),
+          #222936;
+        color: #fff;
+        font: 600 15px/20px var(--font);
+        cursor: pointer;
+      }
+
+      button:hover { filter: brightness(1.12); }
+      .guide-link:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
     </style>
   </head>
   <body>
@@ -37,24 +156,23 @@
         </div>
         <a class="guide-link" id="guideLink" href="https://www.vidlingo.online/zh/how-it-works" target="_blank" rel="noopener noreferrer">
           <span id="guideLabel">查看使用教程</span>
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <path d="M4.5 11.5 11.5 4.5" />
-            <path d="M5.5 4.5h6v6" />
+          <svg width="13" height="13" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true">
+            <path d="M200 64v104a8 8 0 0 1-16 0V83.31L69.66 197.66a8 8 0 0 1-11.32-11.32L172.69 72H88a8 8 0 0 1 0-16h104a8 8 0 0 1 8 8" />
           </svg>
         </a>
       </header>
-      <section class="card" role="status" aria-live="polite">
+      <section class="card" id="providerCard" role="status" aria-live="polite">
         <div class="card-head">
           <span class="card-title" id="providerHeading">AI 服务商</span>
-          <img class="provider-logo" id="providerLogo" src="" alt="" hidden />
+          <span class="status-badge" id="statusBadge" hidden></span>
         </div>
         <div class="card-body">
-          <svg id="statusCheck" class="status-icon" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" hidden aria-hidden="true">
-            <circle cx="10" cy="10" r="8" />
-            <path d="m6.8 10.2 2.2 2.2 4.3-4.6" />
-          </svg>
-          <img id="statusPlug" class="status-plug" src="icons/popup-plugs.svg" alt="" />
-          <div class="card-text" id="statusText">检查中…</div>
+          <img class="provider-logo" id="providerLogo" alt="" hidden />
+          <span class="status-plug" id="statusPlug" aria-hidden="true" hidden></span>
+          <div class="card-copy">
+            <div class="card-name" id="statusText">检查中…</div>
+            <div class="card-detail" id="statusDetail" hidden></div>
+          </div>
         </div>
       </section>
       <button id="openSettings" type="button"><span id="openSettingsLabel">设置</span></button>

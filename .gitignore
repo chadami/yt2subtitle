@@ -10,6 +10,8 @@ build/
 # Local Swift compilation and macOS packaging caches
 macos/.build/
 macos/.build-app/
+_archive/macos/.build/
+_archive/macos/.build-app/
 .local-data/
 coverage/
 *.log

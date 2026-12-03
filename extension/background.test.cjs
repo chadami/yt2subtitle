@@ -458,3 +458,483 @@ test('GET_SUBTITLE_HISTORY lists failed/active jobs and DELETE_SUBTITLE_JOB remo
   const afterDelete = await bg.handleMessage({ type: 'GET_SUBTITLE_HISTORY' });
   assert.ok(!afterDelete.jobs.some((job) => job.jobId === created.jobId));
 });
+
+test('CREATE_SUBTITLE_JOB with playbackPosition prioritizes current position forward then backfills earlier cues', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' },
+    settings: { targetLang: 'zh-Hans' }
+  });
+  const rawCues = Array.from({ length: 30 }, (_, i) => ({
+    start: i * 10,
+    end: i * 10 + 9,
+    text: `Sentence number ${i}.`
+  }));
+  const batchRanges = [];
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk }) => {
+      batchRanges.push({
+        start: chunk[0].start,
+        end: chunk[chunk.length - 1].end,
+        count: chunk.length
+      });
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const created = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-mid-start',
+      video: { videoId: 'vid-mid-start', url: 'https://www.youtube.com/watch?v=vid-mid-start', title: 'Mid Start' },
+      sourceLang: 'en',
+      targetLang: 'zh-Hans',
+      captionType: 'manual',
+      styleId: 'accurate',
+      playbackPosition: 155,
+      rawCues
+    }
+  });
+  assert.equal(created.ok, true);
+
+  for (let i = 0; i < 10; i++) {
+    const status = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: created.jobId });
+    if (status.job.status === 'completed') break;
+    await flush();
+  }
+
+  assert.ok(batchRanges.length >= 3);
+  assert.ok(batchRanges[0].start <= 155 && batchRanges[0].end >= 155);
+
+  const firstBackfillIndex = batchRanges.findIndex((range) => range.end < 155);
+  assert.ok(firstBackfillIndex > 1, 'should translate forward batches before backfilling earlier cues');
+  assert.ok(
+    batchRanges.slice(0, firstBackfillIndex).every((range) => range.end >= 155),
+    'all batches before backfill should be at or after playbackPosition'
+  );
+
+  const saved = await bg.handleMessage({ type: 'GET_SAVED_SUBTITLE', videoId: 'vid-mid-start' });
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.cues.length, 30);
+  for (let i = 1; i < saved.cues.length; i++) {
+    assert.ok(saved.cues[i].start >= saved.cues[i - 1].start);
+  }
+});
+
+test('UPDATE_JOB_PLAYBACK_POSITION reprioritizes queued batches to the newly seeked position', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' },
+    settings: { targetLang: 'zh-Hans' }
+  });
+  const rawCues = Array.from({ length: 80 }, (_, i) => ({
+    start: i * 10,
+    end: i * 10 + 9,
+    text: `Line number ${i}.`
+  }));
+  const batchStarts = [];
+  let releaseGate;
+  const gate = new Promise((resolve) => { releaseGate = resolve; });
+  let callCount = 0;
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk }) => {
+      callCount++;
+      const currentCall = callCount;
+      batchStarts.push(chunk[0].start);
+      // Pause the initial concurrent workers (calls 2..4) until we send a seek update.
+      if (currentCall >= 2 && currentCall <= 4) {
+        await gate;
+      }
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const created = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-seek-reprioritize',
+      video: { videoId: 'vid-seek-reprioritize', url: 'https://www.youtube.com/watch?v=vid-seek-reprioritize', title: 'Seek Test' },
+      sourceLang: 'en',
+      targetLang: 'zh-Hans',
+      captionType: 'manual',
+      styleId: 'accurate',
+      playbackPosition: 0,
+      rawCues
+    }
+  });
+
+  // Wait until firstUnit + 3 concurrent workers have started.
+  for (let i = 0; i < 20 && batchStarts.length < 4; i++) {
+    await flush();
+  }
+  assert.equal(batchStarts.length, 4);
+
+  const seeked = await bg.handleMessage({
+    type: 'UPDATE_JOB_PLAYBACK_POSITION',
+    jobId: created.jobId,
+    position: 650
+  });
+  assert.deepEqual(seeked, { ok: true, updated: true });
+
+  releaseGate();
+
+  for (let i = 0; i < 20; i++) {
+    const status = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: created.jobId });
+    if (status.job.status === 'completed') break;
+    await flush();
+  }
+
+  // Without seeking, batchStarts[4] would have been ~390; after seeking to 650s, it jumps to the batch covering 650s.
+  assert.ok(batchStarts[4] >= 550 && batchStarts[4] <= 650, `expected batchStarts[4] near 650, got ${batchStarts[4]}`);
+});
+
+test('global AI pool caps total concurrent requests across multiple simultaneous videos at 3', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' },
+    settings: { targetLang: 'zh-Hans' }
+  });
+  let activeCount = 0;
+  let maxObservedActive = 0;
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk }) => {
+      activeCount++;
+      maxObservedActive = Math.max(maxObservedActive, activeCount);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      activeCount--;
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const makeCues = (prefix) => Array.from({ length: 30 }, (_, i) => ({
+    start: i * 10,
+    end: i * 10 + 9,
+    text: `${prefix} line ${i}.`
+  }));
+
+  const jobs = await Promise.all([
+    bg.handleMessage({
+      type: 'CREATE_SUBTITLE_JOB',
+      payload: {
+        videoId: 'vid-pool-1',
+        video: { videoId: 'vid-pool-1', url: 'https://www.youtube.com/watch?v=vid-pool-1', title: 'Pool 1' },
+        rawCues: makeCues('V1')
+      }
+    }),
+    bg.handleMessage({
+      type: 'CREATE_SUBTITLE_JOB',
+      payload: {
+        videoId: 'vid-pool-2',
+        video: { videoId: 'vid-pool-2', url: 'https://www.youtube.com/watch?v=vid-pool-2', title: 'Pool 2' },
+        isForeground: false,
+        rawCues: makeCues('V2')
+      }
+    }),
+    bg.handleMessage({
+      type: 'CREATE_SUBTITLE_JOB',
+      payload: {
+        videoId: 'vid-pool-3',
+        video: { videoId: 'vid-pool-3', url: 'https://www.youtube.com/watch?v=vid-pool-3', title: 'Pool 3' },
+        isForeground: false,
+        rawCues: makeCues('V3')
+      }
+    })
+  ]);
+
+  for (let i = 0; i < 40; i++) {
+    const statuses = await Promise.all(
+      jobs.map((job) => bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: job.jobId }))
+    );
+    if (statuses.every((s) => s.job.status === 'completed')) break;
+    await flush();
+  }
+
+  assert.ok(maxObservedActive <= 3, `expected max concurrency <= 3, got ${maxObservedActive}`);
+  assert.ok(maxObservedActive >= 2, `expected concurrent execution, got ${maxObservedActive}`);
+  for (const job of jobs) {
+    const status = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: job.jobId });
+    assert.equal(status.job.status, 'completed');
+  }
+});
+
+test('foreground job gets priority in global AI pool and SET_FOREGROUND_JOB shifts slots dynamically', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' },
+    settings: { targetLang: 'zh-Hans' }
+  });
+  const callOrder = [];
+  const pendingResolvers = [];
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ videoContext, rawCues: chunk }) => {
+      callOrder.push(videoContext.title);
+      await new Promise((resolve) => pendingResolvers.push(resolve));
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const makeCues = (prefix) => Array.from({ length: 40 }, (_, i) => ({
+    start: i * 10,
+    end: i * 10 + 9,
+    text: `${prefix} sentence ${i}.`
+  }));
+
+  const jobA = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-fg-a',
+      video: { videoId: 'vid-fg-a', url: 'https://www.youtube.com/watch?v=vid-fg-a', title: 'Video A' },
+      isForeground: true,
+      rawCues: makeCues('A')
+    }
+  });
+  const jobB = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-bg-b',
+      video: { videoId: 'vid-bg-b', url: 'https://www.youtube.com/watch?v=vid-bg-b', title: 'Video B' },
+      isForeground: false,
+      rawCues: makeCues('B')
+    }
+  });
+
+  // Both firstUnits enter (2 of 3 slots), wait for them to reach translateChunkFn.
+  for (let i = 0; i < 20 && pendingResolvers.length < 2; i++) await flush();
+  assert.equal(pendingResolvers.length, 2);
+
+  // Release both firstUnits so their worker pools compete for the 3 global slots.
+  pendingResolvers.splice(0, 2).forEach((r) => r());
+  for (let i = 0; i < 20 && pendingResolvers.length < 3; i++) await flush();
+  assert.equal(pendingResolvers.length, 3);
+
+  // While Video A is foreground, its 3 workers should take all 3 slots before Video B's workers.
+  assert.deepEqual(callOrder.slice(2, 5), ['Video A', 'Video A', 'Video A']);
+
+  // Now switch foreground to Video B, then release the 3 in-flight Video A requests.
+  await bg.handleMessage({ type: 'SET_FOREGROUND_JOB', jobId: jobB.jobId });
+  pendingResolvers.splice(0, 3).forEach((r) => r());
+  for (let i = 0; i < 20 && pendingResolvers.length < 3; i++) await flush();
+
+  // The next 3 slots should immediately go to Video B!
+  assert.deepEqual(callOrder.slice(5, 8), ['Video B', 'Video B', 'Video B']);
+
+  // Drain all remaining work so both jobs complete cleanly.
+  for (let i = 0; i < 30; i++) {
+    if (pendingResolvers.length) pendingResolvers.splice(0).forEach((r) => r());
+    const [sa, sb] = await Promise.all([
+      bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: jobA.jobId }),
+      bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: jobB.jobId })
+    ]);
+    if (sa.job.status === 'completed' && sb.job.status === 'completed') break;
+    await flush();
+  }
+
+  const [finalA, finalB] = await Promise.all([
+    bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: jobA.jobId }),
+    bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: jobB.jobId })
+  ]);
+  assert.equal(finalA.job.status, 'completed');
+  assert.equal(finalB.job.status, 'completed');
+});
+
+test('closing the tab running a translation job automatically stops it', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' }
+  });
+  let releaseChunk;
+  const chunkGate = new Promise((resolve) => { releaseChunk = resolve; });
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk, aiConfig }) => {
+      await new Promise((resolve) => {
+        aiConfig.signal?.addEventListener('abort', resolve, { once: true });
+        chunkGate.then(resolve);
+      });
+      if (aiConfig.signal?.aborted) throw new Error('aborted');
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const created = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-tab-close',
+      video: { videoId: 'vid-tab-close', url: 'https://www.youtube.com/watch?v=vid-tab-close', title: 'Tab Close' },
+      rawCues: Array.from({ length: 10 }, (_, i) => ({ start: i * 5, end: i * 5 + 4, text: `Line ${i}.` }))
+    }
+  }, { tab: { id: 101 } });
+
+  await flush();
+  await bg.handleTabRemoved(101);
+  releaseChunk();
+  await flush();
+
+  const status = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: created.jobId });
+  assert.equal(status.job.status, 'cancelled');
+  assert.equal(storage.data.pendingJobs.length, 0);
+});
+
+test('shared job across two tabs stays active until the last tab closes', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' }
+  });
+  let releaseChunk;
+  const chunkGate = new Promise((resolve) => { releaseChunk = resolve; });
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk, aiConfig }) => {
+      await new Promise((resolve) => {
+        aiConfig.signal?.addEventListener('abort', resolve, { once: true });
+        chunkGate.then(resolve);
+      });
+      if (aiConfig.signal?.aborted) throw new Error('aborted');
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const created = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-shared-tabs',
+      video: { videoId: 'vid-shared-tabs', url: 'https://www.youtube.com/watch?v=vid-shared-tabs', title: 'Shared Tabs' },
+      rawCues: Array.from({ length: 10 }, (_, i) => ({ start: i * 5, end: i * 5 + 4, text: `Line ${i}.` }))
+    }
+  }, { tab: { id: 201 } });
+
+  await bg.handleMessage({ type: 'GET_PARTIAL_SUBTITLES', jobId: created.jobId }, { tab: { id: 202 } });
+  await flush();
+
+  await bg.handleTabRemoved(201);
+  const midStatus = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: created.jobId });
+  assert.notEqual(midStatus.job.status, 'cancelled');
+
+  await bg.handleTabRemoved(202);
+  releaseChunk();
+  await flush();
+
+  const finalStatus = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: created.jobId });
+  assert.equal(finalStatus.job.status, 'cancelled');
+});
+
+test('reopening a video after tab close resumes saved chunks without re-translating them', async () => {
+  const { createBackgroundController } = await loadBg();
+  const storage = createMockStorage({
+    aiConfig: { provider: 'deepseek', apiKey: 'sk-test-1234', model: 'deepseek-chat', baseUrl: '' },
+    settings: { targetLang: 'zh-Hans' }
+  });
+  const translatedIndexes = [];
+  let blockAfterFirst = true;
+  let releaseBlocked;
+  const blockedGate = new Promise((resolve) => { releaseBlocked = resolve; });
+
+  const bg = createBackgroundController({
+    storage,
+    translateChunkFn: async ({ rawCues: chunk, aiConfig }) => {
+      if (blockAfterFirst && translatedIndexes.length >= 3) {
+        await new Promise((resolve) => {
+          aiConfig.signal?.addEventListener('abort', resolve, { once: true });
+          blockedGate.then(resolve);
+        });
+        if (aiConfig.signal?.aborted) throw new Error('aborted');
+      }
+      for (const cue of chunk) translatedIndexes.push(cue.index);
+      return chunk.map((cue) => ({
+        start: cue.start,
+        end: cue.end,
+        text: `译:${cue.text}`,
+        sourceIndexes: [cue.index]
+      }));
+    }
+  });
+
+  const rawCues = Array.from({ length: 15 }, (_, i) => ({
+    start: i * 10,
+    end: i * 10 + 9,
+    text: `Sentence ${i}.`
+  }));
+
+  const first = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-resume-after-close',
+      video: { videoId: 'vid-resume-after-close', url: 'https://www.youtube.com/watch?v=vid-resume-after-close', title: 'Resume Video' },
+      rawCues
+    }
+  }, { tab: { id: 301 } });
+
+  for (let i = 0; i < 20 && translatedIndexes.length < 3; i++) await flush();
+  assert.equal(translatedIndexes.length, 3);
+
+  await bg.handleTabRemoved(301);
+  releaseBlocked();
+  await flush();
+
+  const cancelled = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: first.jobId });
+  assert.equal(cancelled.job.status, 'cancelled');
+
+  blockAfterFirst = false;
+  const resumed = await bg.handleMessage({
+    type: 'CREATE_SUBTITLE_JOB',
+    payload: {
+      videoId: 'vid-resume-after-close',
+      video: { videoId: 'vid-resume-after-close', url: 'https://www.youtube.com/watch?v=vid-resume-after-close', title: 'Resume Video' },
+      rawCues
+    }
+  }, { tab: { id: 302 } });
+
+  assert.equal(resumed.jobId, first.jobId);
+
+  for (let i = 0; i < 20; i++) {
+    const status = await bg.handleMessage({ type: 'GET_JOB_STATUS', jobId: resumed.jobId });
+    if (status.job.status === 'completed') break;
+    await flush();
+  }
+
+  const saved = await bg.handleMessage({ type: 'GET_SAVED_SUBTITLE', videoId: 'vid-resume-after-close' });
+  assert.equal(saved.status, 'completed');
+  assert.equal(saved.cues.length, 15);
+  assert.equal(translatedIndexes.length, 15);
+  assert.equal(new Set(translatedIndexes).size, 15);
+});

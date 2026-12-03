@@ -11,6 +11,7 @@ function setup() {
   const action = { dataset: {} };
   let timerId = 0, starts = 0, preparations = 0;
   const ctx = vm.createContext({
+    i18n: (_key, fallback) => fallback,
     autoTranslationVideoId: '', autoTranslationRun: 0, autoTranslationRetryTimer: null,
     autoTranslationRetryCount: 0, panelActionInProgress: false, panelStateRevision: 0,
     panelVideoId: 'v', machinePreviewVideoId: '', machinePreviewCues: [], machinePreviewFeedback: null,
@@ -164,4 +165,14 @@ test('auto translation retries on TimeoutError and signal timed out errors', asy
     assert.equal(attempts, 2);
     assert.equal(h.starts(), 1);
   }
+});
+
+test('auto translation is enabled by default when settings.autoTranslate is unset', async () => {
+  const h = setup();
+  h.ctx.chrome.storage.local.get = async () => ({ settings: {}, sessionToken: 'token' });
+  h.ctx.prepareAiSubtitles = async () => ({
+    payload: { rawCues: [{ start: 0, end: 1, text: 'Hello' }], sourceLang: 'en', targetLang: 'zh-Hans' }
+  });
+  await h.ctx.maybeAutoTranslateCurrentVideo();
+  assert.equal(h.starts(), 1);
 });

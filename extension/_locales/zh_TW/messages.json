@@ -1,0 +1,500 @@
+{
+  "extDescription": {
+    "message": "使用你自己的 AI API Key，生成自然易讀的 YouTube 雙語字幕。"
+  },
+  "popupGuide": {
+    "message": "查看使用教學"
+  },
+  "popupProviderHeading": {
+    "message": "AI 服務商"
+  },
+  "popupChecking": {
+    "message": "檢查中…"
+  },
+  "popupConfiguredBadge": {
+    "message": "已設定"
+  },
+  "popupUnconfiguredBadge": {
+    "message": "未設定"
+  },
+  "popupConfigureProvider": {
+    "message": "設定 AI 服務商"
+  },
+  "popupUnconfigured": {
+    "message": "完成設定後即可使用字幕翻譯"
+  },
+  "popupGoToSettings": {
+    "message": "前往設定"
+  },
+  "popupSettings": {
+    "message": "設定"
+  },
+  "optionsPageTitle": {
+    "message": "VidLingo 設定"
+  },
+  "navAiEngine": {
+    "message": "AI 翻譯引擎"
+  },
+  "navTranslatedSubtitles": {
+    "message": "已翻譯字幕"
+  },
+  "sectionProvider": {
+    "message": "服務商"
+  },
+  "providerCustom": {
+    "message": "自訂"
+  },
+  "providerQwen": {
+    "message": "通義千問 Qwen"
+  },
+  "labelApiProtocol": {
+    "message": "介面協定"
+  },
+  "protocolOpenaiCompatible": {
+    "message": "OpenAI 相容"
+  },
+  "labelBaseUrl": {
+    "message": "介面位址"
+  },
+  "labelApiKey": {
+    "message": "API Key"
+  },
+  "btnShow": {
+    "message": "顯示"
+  },
+  "btnHide": {
+    "message": "隱藏"
+  },
+  "apiKeyPrivacyNote": {
+    "message": "API Key 僅儲存在本地瀏覽器，不會上傳至任何伺服器。"
+  },
+  "labelModel": {
+    "message": "模型"
+  },
+  "placeholderCustomModel": {
+    "message": "例如 gpt-4.1-mini"
+  },
+  "btnFetchModels": {
+    "message": "取得模型"
+  },
+  "labelTargetLanguage": {
+    "message": "目標語言"
+  },
+  "btnSaveConfig": {
+    "message": "儲存設定"
+  },
+  "btnClearAll": {
+    "message": "全部清空"
+  },
+  "historyEmpty": {
+    "message": "尚無已儲存的翻譯字幕"
+  },
+  "confirmClearHistory": {
+    "message": "確定清空所有已翻譯字幕及本地快取？"
+  },
+  "btnOpenVideo": {
+    "message": "開啟影片"
+  },
+  "btnStop": {
+    "message": "停止"
+  },
+  "btnRetry": {
+    "message": "重試"
+  },
+  "btnDelete": {
+    "message": "刪除"
+  },
+  "btnExportVtt": {
+    "message": "匯出 VTT"
+  },
+  "historyCueCount": {
+    "message": "$COUNT$ 條",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "jobStatusPreparing": {
+    "message": "準備中…"
+  },
+  "jobStatusTranslating": {
+    "message": "翻譯中 · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "jobStatusFinalizing": {
+    "message": "整理字幕…"
+  },
+  "jobStatusFailed": {
+    "message": "翻譯失敗"
+  },
+  "jobStatusCancelled": {
+    "message": "已停止"
+  },
+  "statusErrBaseUrlProtocol": {
+    "message": "介面位址須以 http:// 或 https:// 開頭"
+  },
+  "statusErrBaseUrlInvalid": {
+    "message": "介面位址格式無效"
+  },
+  "statusErrOriginPermission": {
+    "message": "未授予存取 $ORIGIN$ 的權限",
+    "placeholders": {
+      "origin": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrlFirst": {
+    "message": "請先填寫介面位址"
+  },
+  "statusErrFillApiKeyFirst": {
+    "message": "請先填寫 API Key"
+  },
+  "statusFetchingModels": {
+    "message": "正在取得模型列表…"
+  },
+  "statusErrFetchModels": {
+    "message": "取得模型失敗"
+  },
+  "statusModelsFetched": {
+    "message": "已取得 $COUNT$ 個可用模型",
+    "placeholders": {
+      "count": { "content": "$1" }
+    }
+  },
+  "statusErrFillBaseUrl": {
+    "message": "請填寫介面位址"
+  },
+  "statusErrFillApiKey": {
+    "message": "請填寫 API Key"
+  },
+  "statusErrFillModel": {
+    "message": "請填寫模型名稱"
+  },
+  "statusConfigSaved": {
+    "message": "設定已儲存"
+  },
+  "statusErrSaveFailed": {
+    "message": "儲存失敗"
+  },
+  "pendingTranslationText": {
+    "message": "字幕正在準備中，即將完成"
+  },
+  "aiTranslationLabel": {
+    "message": "AI 翻譯"
+  },
+  "googleTranslationLabel": {
+    "message": "Google 翻譯"
+  },
+  "systemTranslationLabel": {
+    "message": "系統翻譯"
+  },
+  "dragHandleAria": {
+    "message": "拖曳字幕位置"
+  },
+  "dragHandleTitle": {
+    "message": "拖曳字幕位置，雙擊恢復預設"
+  },
+  "playerButtonLabel": {
+    "message": "AI 字幕"
+  },
+  "panelAriaLabel": {
+    "message": "AI 字幕設定"
+  },
+  "panelGenerateTitle": {
+    "message": "產生 AI 字幕"
+  },
+  "panelStatusReady": {
+    "message": "就緒"
+  },
+  "panelAutoTranslate": {
+    "message": "自動翻譯"
+  },
+  "panelSourcePriority": {
+    "message": "原文字幕來源"
+  },
+  "panelSourcePriorityAuto": {
+    "message": "自動產生優先"
+  },
+  "panelSourcePriorityManual": {
+    "message": "作者上傳優先"
+  },
+  "panelShowSourceText": {
+    "message": "顯示原文字幕"
+  },
+  "panelAiEngine": {
+    "message": "AI 引擎"
+  },
+  "panelEngineUnset": {
+    "message": "未設定"
+  },
+  "panelSubtitleStyle": {
+    "message": "字幕樣式"
+  },
+  "panelBackAria": {
+    "message": "返回"
+  },
+  "styleTranslationSize": {
+    "message": "譯文字號"
+  },
+  "styleOriginalSize": {
+    "message": "原文字號"
+  },
+  "stylePosition": {
+    "message": "位置"
+  },
+  "styleOpacity": {
+    "message": "透明度"
+  },
+  "styleResetPosition": {
+    "message": "恢復預設位置"
+  },
+  "actionStart": {
+    "message": "開始翻譯"
+  },
+  "actionPreparing": {
+    "message": "取得字幕中"
+  },
+  "actionRetry": {
+    "message": "重試"
+  },
+  "actionStop": {
+    "message": "停止任務"
+  },
+  "actionRetryAi": {
+    "message": "重試 AI"
+  },
+  "actionRetranslate": {
+    "message": "重新翻譯"
+  },
+  "actionNative": {
+    "message": "原生字幕"
+  },
+  "actionConfigure": {
+    "message": "前往設定"
+  },
+  "actionReload": {
+    "message": "重新整理"
+  },
+  "actionNoTranslationNeeded": {
+    "message": "無需翻譯"
+  },
+  "statusOpenYoutubeVideo": {
+    "message": "請先開啟 YouTube 影片"
+  },
+  "statusConfigureAiModel": {
+    "message": "請先在擴充功能設定中設定 AI 模型"
+  },
+  "statusNativeTrackNotReady": {
+    "message": "已找到目標語言原生字幕，但播放器尚未就緒"
+  },
+  "statusLoadingTask": {
+    "message": "正在載入字幕任務"
+  },
+  "statusAiSubtitlesLoaded": {
+    "message": "AI 字幕已載入"
+  },
+  "statusExtensionUpdated": {
+    "message": "VidLingo 已更新，請重新整理頁面後繼續"
+  },
+  "statusAutoTranslateOff": {
+    "message": "自動翻譯已關閉"
+  },
+  "statusAutoTranslateChecking": {
+    "message": "已開啟自動翻譯，正在檢查字幕…"
+  },
+  "statusExtractingCaptions": {
+    "message": "正在擷取影片字幕…"
+  },
+  "statusLoadedExistingAiSubtitles": {
+    "message": "已載入現有 AI 字幕"
+  },
+  "statusCreateJobFailed": {
+    "message": "建立翻譯任務失敗"
+  },
+  "statusJobStarted": {
+    "message": "翻譯任務已開始"
+  },
+  "statusSystemTranslationAiUnavailable": {
+    "message": "系統翻譯已啟動，AI 暫不可用"
+  },
+  "statusContinuingAiTranslation": {
+    "message": "正在繼續 AI 翻譯…"
+  },
+  "statusAiRetryFailed": {
+    "message": "AI 重試失敗"
+  },
+  "statusStopJobFailed": {
+    "message": "停止任務失敗"
+  },
+  "statusJobStoppedKept": {
+    "message": "任務已停止，已產生的字幕保留"
+  },
+  "statusStopFailedRetry": {
+    "message": "停止失敗，請重試"
+  },
+  "statusLoadFailedRetrying": {
+    "message": "AI 字幕已產生，但載入失敗，正在重試…"
+  },
+  "statusAiSubtitlesGeneratedLoaded": {
+    "message": "AI 字幕已產生並載入"
+  },
+  "statusPartialAiAndSystem": {
+    "message": "部分 AI 字幕已載入，其餘使用系統翻譯"
+  },
+  "statusUsingSystemTranslation": {
+    "message": "目前使用系統翻譯"
+  },
+  "statusTranslationFailedRetry": {
+    "message": "翻譯失敗，請重試"
+  },
+  "statusTranslatingProgress": {
+    "message": "翻譯中 · $PROGRESS$%",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusAutoRetryCountdown": {
+    "message": "字幕暫未取得成功，$SECONDS$ 秒後自動重試（$ATTEMPT$/3）",
+    "placeholders": {
+      "seconds": { "content": "$1" },
+      "attempt": { "content": "$2" }
+    }
+  },
+  "statusAutoTranslateFetching": {
+    "message": "已開啟自動翻譯，正在取得字幕…"
+  },
+  "statusPlayerNotReady": {
+    "message": "播放器尚未就緒，請稍後重試"
+  },
+  "statusSameLanguage": {
+    "message": "字幕語言 $SOURCE$ 與目標語言 $TARGET$ 相同，無需翻譯",
+    "placeholders": {
+      "source": { "content": "$1" },
+      "target": { "content": "$2" }
+    }
+  },
+  "statusNativeTrackUsed": {
+    "message": "已使用影片內建的 $LANG$ 字幕，未呼叫機器翻譯或 AI 翻譯",
+    "placeholders": {
+      "lang": { "content": "$1" }
+    }
+  },
+  "guidePlayToLoadCaptions": {
+    "message": "播放幾秒載入字幕，VidLingo 會自動繼續"
+  },
+  "guideClickCcToContinue": {
+    "message": "點擊 CC 開啟字幕，VidLingo 會自動繼續"
+  },
+  "errorCcNotLoadedYet": {
+    "message": "YouTube 尚未載入原生字幕。請播放幾秒，字幕出現後 VidLingo 會自動繼續。"
+  },
+  "errorTurnOnCcFirst": {
+    "message": "YouTube 需要先開啟原生字幕：請點擊播放器的 CC 按鈕，開啟後 VidLingo 會自動繼續。"
+  },
+  "errorNoCaptionTracks": {
+    "message": "YouTube 未傳回可用字幕軌道。"
+  },
+  "errorCaptionFetchTimeout": {
+    "message": "取得 YouTube 字幕資訊逾時，請稍後重試。"
+  },
+  "errorYoutubeVerification": {
+    "message": "YouTube 要求驗證目前存取。請在 YouTube 網頁確認影片與原生字幕可正常播放，再重試。"
+  },
+  "errorYoutubeUnavailable": {
+    "message": "YouTube 暫時無法提供此影片的字幕（$STATUS$）。請確認影片可正常播放後重試。",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorYoutubeNoUsableTrack": {
+    "message": "YouTube 未傳回可用字幕軌道。請先檢查播放器中的原生字幕是否可用，再重試。"
+  },
+  "errorYoutubeWatchFetchFailed": {
+    "message": "YouTube 影片資訊取得失敗（HTTP $STATUS$），請稍後重試。",
+    "placeholders": {
+      "status": { "content": "$1" }
+    }
+  },
+  "errorCaptionEmptyContent": {
+    "message": "已找到字幕軌道，但 YouTube 未傳回可用字幕內容$DETAIL$。請先在播放器中開啟原生字幕，播放幾秒後重試；仍失敗時請重新整理頁面。",
+    "placeholders": {
+      "detail": { "content": "$1" }
+    }
+  },
+  "statusMachineCompleted": {
+    "message": "系統翻譯已完成 · $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineWaiting": {
+    "message": "系統翻譯等待重試 · 已完成 $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineRunning": {
+    "message": "系統翻譯中 · 已完成 $PROGRESS$",
+    "placeholders": {
+      "progress": { "content": "$1" }
+    }
+  },
+  "statusMachineCountTotal": {
+    "message": "$DONE$/$TOTAL$ 條",
+    "placeholders": {
+      "done": { "content": "$1" },
+      "total": { "content": "$2" }
+    }
+  },
+  "statusMachineCountDone": {
+    "message": "$DONE$ 條",
+    "placeholders": {
+      "done": { "content": "$1" }
+    }
+  },
+  "statusMachineLangMissing": {
+    "message": "系統翻譯語言包未安裝，請在 VidLingo 中下載；安裝後自動重試"
+  },
+  "statusMachineFallbackRetry": {
+    "message": "系統翻譯暫不可用，將自動重試"
+  },
+  "statusMachineUnavailableKept": {
+    "message": "$ERROR$；已完成的 AI 字幕保留",
+    "placeholders": {
+      "error": { "content": "$1" }
+    }
+  },
+  "notifySubtitlesReadyTitle": {
+    "message": "字幕已就緒"
+  },
+  "notifySubtitlesReadyBody": {
+    "message": "您的翻譯字幕已產生。"
+  },
+  "notifySubtitlesFailedTitle": {
+    "message": "AI 字幕產生失敗"
+  },
+  "notifySubtitlesFailedBody": {
+    "message": "字幕產生未能完成。"
+  },
+  "errConfigureApiKeyAndModel": {
+    "message": "請先在擴充功能設定中設定 AI API Key 和模型。"
+  },
+  "errMissingVideoId": {
+    "message": "缺少影片 ID"
+  },
+  "errJobNotFound": {
+    "message": "任務不存在"
+  },
+  "errJobNotFoundRegenerate": {
+    "message": "任務不存在，請重新產生"
+  },
+  "errNoRunningJob": {
+    "message": "沒有正在執行的任務"
+  },
+  "errSubtitleNotFound": {
+    "message": "找不到該字幕記錄"
+  },
+  "errJobCancelled": {
+    "message": "任務已停止"
+  }
+}

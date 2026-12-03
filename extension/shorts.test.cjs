@@ -23,6 +23,7 @@ test('Shorts never exposes a translatable video, including URLs with a watch que
 test('entering Shorts clears translation state and skips automatic work', () => {
   const calls = [];
   const context = vm.createContext({
+    i18n: (_k, f) => f,
     getVideoId: () => '', panelVideoId: 'abc', autoTranslationVideoId: 'abc', autoTranslationRun: 1,
     playbackAiCues: [{}], machinePreviewVideoId: 'abc', machinePreviewCues: [{}],
     panelActionInProgress: true, subtitlePreparationCache: {},
@@ -46,6 +47,7 @@ test('entering Shorts clears translation state and skips automatic work', () => 
 test('Shorts removes existing translation controls without attaching new ones', () => {
   const removed = [];
   const context = vm.createContext({
+    i18n: (_k, f) => f,
     getVideoId: () => '', PLAYER_BUTTON_ID: 'button', PLAYER_PANEL_ID: 'panel',
     document: {
       getElementById: id => ({ remove: () => removed.push(id) }),

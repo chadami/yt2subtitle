@@ -43,7 +43,7 @@ test('a delayed pending render cannot replace the completed renderer',async()=>{
 
 test('panel reports a load failure and keeps retrying instead of showing ready', async () => {
  const states=[];let poll;
- const ctx=vm.createContext({stopPanelJobPolling(){ctx.panelJobPollGeneration++;},currentPanelJobId:'',panelJobPollGeneration:0,
+ const ctx=vm.createContext({i18n: (_k, f) => f, stopPanelJobPolling(){ctx.panelJobPollGeneration++;},currentPanelJobId:'',panelJobPollGeneration:0,
   getVideoId:()=> 'v',setInterval:fn=>{poll=fn;return 1;},
   chrome:{runtime:{sendMessage:async message=>message.type==='GET_JOB_STATUS'?{ok:true,job:{status:'completed'}}:{ok:false}}},
   loadCompletedJobSubtitles:async()=>({loaded:false}),setPanelState:(...args)=>states.push(args)});
@@ -55,7 +55,7 @@ test('panel reports a load failure and keeps retrying instead of showing ready',
 
 test('AI failure with playback preview exposes the error and an AI retry state', async () => {
  const states=[];
- const ctx=vm.createContext({stopPanelJobPolling(){ctx.panelJobPollGeneration++;},currentPanelJobId:'',panelJobPollGeneration:0,
+ const ctx=vm.createContext({i18n: (_k, f) => f, stopPanelJobPolling(){ctx.panelJobPollGeneration++;},currentPanelJobId:'',panelJobPollGeneration:0,
   getVideoId:()=> 'v',setInterval:()=>1,playbackPreview:{videoId:'v'},
   chrome:{runtime:{sendMessage:async()=>({ok:true,job:{status:'failed',error:'AI 字幕批次等待超时'}})}},
   setPanelState:(...args)=>states.push(args)});
@@ -67,7 +67,7 @@ test('AI failure with playback preview exposes the error and an AI retry state',
 
 test('AI retry resumes the same job without fetching captions or stopping machine preview', async () => {
  let message,polled;
- const ctx=vm.createContext({getVideoId:()=> 'v',currentPanelJobId:'job',panelActionInProgress:false,
+ const ctx=vm.createContext({i18n: (_k, f) => f, getVideoId:()=> 'v',currentPanelJobId:'job',panelActionInProgress:false,
   document:{title:'Video'},setPanelState(){},
   chrome:{runtime:{sendMessage:async value=>{message=value;return {ok:true};}}},
   startPanelJobPolling:(...args)=>{polled=args;}});
